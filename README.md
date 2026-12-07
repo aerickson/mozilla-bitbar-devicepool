@@ -1,11 +1,20 @@
 # mozilla-taskcluster-devicepool
 
-[![CircleCI Status](https://circleci.com/gh/mozilla-platform-ops/mozilla-bitbar-devicepool.svg?style=svg)](https://app.circleci.com/pipelines/github/mozilla-platform-ops/mozilla-bitbar-devicepool)
+[![CI](https://github.com/mozilla-platform-ops/mozilla-bitbar-devicepool/actions/workflows/ci.yml/badge.svg)](https://github.com/mozilla-platform-ops/mozilla-bitbar-devicepool/actions/workflows/ci.yml)
 
 
 This project enables the execution of Mozilla's [Taskcluster](https://taskcluster.net/) tests on Android hardware devices via API integrations with various vendors.
 
 Currently supported vendors are [Bitbar](https://bitbar.com/) and [Lambdatest](https://www.lambdatest.com/).
+
+## GitHub Actions dependency lockfile
+
+Install the GitHub CLI extension with `gh extension install github/gh-actions-lock`.
+Run `gh actions-lock` from the repository root after adding or removing a workflow
+or changing a `uses:` reference. Commit the generated
+[`actions.lock`](.github/workflows/actions.lock) with the workflow changes.
+Run `gh actions-lock --verify-local` to check coverage offline or
+`gh actions-lock --verify` to verify the pins against GitHub.
 
 ## Installation
 

@@ -4,7 +4,7 @@ projects:
   defaults:
     # TODO: start using USER_SCRIPTS_VERSION for git version? name repo `mozilla-lambdatest-files`?
     # for now this points to a directory name in `mozilla_bitbar_devicepool/lambdatest/user_scripts`
-    USER_SCRIPTS_VERSION: v9-disable-livevideo
+    USER_SCRIPTS_VERSION: v10-disable-network-capture
     # fake values. inheriting projects below should set reasonable values.
     TASKCLUSTER_CLIENT_ID: tc-client-id-set-me
     # env var with key is looked for at this with underscores: `tc_worker_type_set_me`
@@ -33,8 +33,6 @@ projects:
     TC_WORKER_TYPE: gecko-t-lambda-stab
   test-1:
     # The test-1 hosts have an extra USB hub and are also used for USB performance testing.
-    # Disable HyperExecute network capture for live-site tests (Bug 2039991).
-    USER_SCRIPTS_VERSION: v10-disable-network-capture
     TASKCLUSTER_CLIENT_ID: project/autophone/gecko-t-lambda-test-1
     TC_WORKER_TYPE: gecko-t-lambda-test-1
 device_groups:

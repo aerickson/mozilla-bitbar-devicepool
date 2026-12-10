@@ -12,6 +12,26 @@ The office pilot will use an Ubuntu host connected over Ethernet. The host
 shares that connection with the test phones over USB, with phone Wi-Fi off to
 avoid adding radio load to the office network.
 
+## Single-host status
+
+The Mac PoC exercised the launch, phone control, and USB networking together on
+real hardware. Taskcluster already provides the job lifecycle. The main Ubuntu
+validation is whether a worker can own the USB connection directly and release
+the phone in a state the next worker can use.
+
+| Status | What we know and what remains |
+| --- | --- |
+| **Proven on a real phone** | `POST /start` launched a Docker worker and returned `409` on a second start while the worker was running. Inside the container, the ADB client controlled a USB-connected Pixel 7 through the Mac's ADB server and started Gnirehtet. The phone reached a public HTTP site in airplane mode with Wi-Fi off. Other apps worked in a manual check. |
+| **Established in Firefox CI** | Generic Worker already claims Taskcluster jobs and reports results, live logs, and artifacts. The existing Android bootstrap and worker-to-pool mapping give us the integration pattern. Run one canary task on Ubuntu to verify that the existing payload works with this worker image and phone setup. |
+| **Implemented, awaiting Ubuntu validation** | The launcher has a direct USB mode that resolves the phone's current device node by serial and passes it through to the container. A fixture verified lookup after the node number changes. On Ubuntu, verify that the container's own ADB server reaches `device` state, that the phone can reach a public HTTPS endpoint with its radios off, and that unplugging and reconnecting the phone works on the next start. |
+| **Known work for an unattended host** | Add readiness checks before the worker claims a task, phone cleanup after each task, reservation recovery after a launcher restart, and quarantine with a visible reason for phones that fail recovery. |
+| **Operational unknowns** | Measure how reliably ADB and reverse tethering recover after a reboot. Run two phones at once to find out whether shared USB or host resources affect recovery or Raptor measurements. |
+
+Start with one phone on Ubuntu. Verify direct USB and public HTTPS, then run one
+real Taskcluster task. Verify cleanup and run a second task on the same phone.
+After that, test two phones concurrently on the same host. Multi-host dispatch
+can wait until the single-host lifecycle works.
+
 ## Who dispatches what
 
 **The devicepool manager decides which phone to start.** It reads pending counts
@@ -43,9 +63,9 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
 
 ## First implementation on one host
 
-1. Configure a dedicated canary worker pool and two phones of the same model. The
-   host inventory maps each phone's hardware serial to a stable Taskcluster
-   worker ID and pool. Confirm the worker registration and credential setup with
+1. Configure a dedicated canary worker pool and start with one phone. The host
+   inventory maps each phone's hardware serial to a stable Taskcluster worker ID
+   and pool. Confirm the worker registration and credential setup with
    Firefox CI. [Taskcluster static provider](https://docs.taskcluster.net/docs/reference/core/worker-manager/static)
 2. Run the manager and launcher in one service. In each poll, count workers
    already starting or waiting for a claim against pending demand. Cap starts
@@ -118,7 +138,8 @@ stopping the worker with
 and rejected a second start with `409`. The worker installed and started
 Gnirehtet via macOS ADB over USB. The Pixel 7 received HTTP 200 and the expected
 response body from a temporary Mac HTTP server while in airplane mode with Wi-Fi
-off.
+off. A separate request made from Android returned HTTP 200 from `example.com`
+with the same radio settings.
 
 The production equivalent uses the direct USB mode below. It starts its own
 ADB server and keeps the relay in the container with no published port.
@@ -166,7 +187,7 @@ docker logs -f devicepool-usb-phone
 
 Approve the container's ADB key and Android's VPN prompt on first use. Turn off
 phone Wi-Fi and mobile data, then load an HTTPS page in Firefox on the phone.
-For the office-style test also use Ethernet on the Mac. Stop the container with
+Use the Ubuntu host's wired Ethernet uplink for the pilot. Stop the container with
 `docker stop devicepool-usb-phone`. Reconnect the phone and repeat the request.
 On Linux the next request should find the new USB node automatically.
 

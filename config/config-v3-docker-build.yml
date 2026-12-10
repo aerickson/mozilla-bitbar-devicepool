@@ -1,0 +1,24 @@
+devicepool_config:
+  jobs_to_start_algorithm: v3
+device_group_os_types:
+  mozilla-v3-desktop-docker-builder: DESKTOP
+projects:
+  defaults:
+    os_type: DESKTOP
+    project_type: GENERIC
+    timeout: 0
+    scheduler: SINGLE
+    archivingStrategy: DAYS
+    archivingItemCount: 7
+    additional_parameters:
+      bitbar_cloud_url: https://mozilla-v3.bitbar.com
+  mozilla-docker-build:
+    device_group_name: mozilla-v3-desktop-docker-builder
+    framework_name: Docker image build
+    description: Mozilla Docker image build
+    test_file: mozilla-docker-20261210T003727.zip
+    additional_parameters:
+      DOCKER_IMAGE_VERSION: '20261210T003727'
+device_groups:
+  mozilla-v3-desktop-docker-builder:
+    Linux 777:

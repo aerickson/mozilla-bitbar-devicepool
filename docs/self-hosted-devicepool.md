@@ -57,21 +57,44 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
                                                   reserves phone       └─ claims task from Taskcluster
 ```
 
-## Reuse from this repository
+## Reuse from existing workers
 
 | Reuse | Build for our hosts |
 | --- | --- |
 | [Taskcluster pending counts and quarantine lookup](../mozilla_bitbar_devicepool/taskcluster_client.py), plus the pool-to-device mapping and capacity policy in the [mld manager](../mozilla_bitbar_devicepool/test_run_manager_lt.py) as references. | A new entry point and a host inventory that supplies device readiness and current worker state. |
-| The [v10 worker configuration](../mozilla_bitbar_devicepool/lambdatest/user_scripts/v10-disable-network-capture/files/worker-runner-config.yml.template) and [setup script](../mozilla_bitbar_devicepool/lambdatest/user_scripts/v10-disable-network-capture/setup_script.sh) as references for tool versions, environment, one-task workers, live logs, and Taskcluster Proxy. | A pinned worker image and a small entrypoint that receive device identity and scoped worker configuration at runtime. |
+| The production [`mozilla-bitbar-docker` image](https://github.com/mozilla-platform-ops/mozilla-bitbar-docker) for Android test dependencies, tool versions, and the task environment. | A pinned worker image that includes the PoC's USB networking and accepts device identity and scoped worker configuration at runtime. |
+| The [Ronin Puppet Ubuntu 24.04 hardware worker migration](https://github.com/mozilla-platform-ops/ronin_puppet/commit/5d5af3013bfdadcdd651d9a2fbc6cc7f07c8dc30) for direct Generic Worker v115+ startup and configuration. | A complete `generic-worker.config` for the canary pool, with a stable worker ID, one-task limit, short idle timeout, and credentials supplied at runtime. |
 | The existing Taskcluster task payload and test harness. | USB assignment, readiness checks, device recovery, and Docker lifecycle management. |
+
+## `mmd` PoC
+
+Add `mmd` as a Python console entry point beside `mbd` and `mld`. Start with one
+configured canary pool and one phone. Reuse `TaskclusterClient.get_pending_tasks()`
+to poll pending demand. `--once --dry-run` should show the count and the launch
+decision. If the lookup fails, report the error and wait for the next poll.
+
+In launch mode, a positive pending count triggers the existing local
+`POST /start` endpoint. The launcher is already configured with the phone and
+image. Treat `202` as a container launch and `409` as an occupied phone. The
+queue count is an estimate of demand. Generic Worker claims the actual task
+and reports its result to Taskcluster.
+
+The worker starts ADB and Gnirehtet, then checks connectivity from Android.
+Once the phone is ready, run `generic-worker run --config …` directly with the
+Ronin-style config. Keep the Gnirehtet relay running alongside Generic Worker
+for the duration of the task. After the worker exits, the launcher cleans up
+and reboots the phone.
+
+Verify the read-only poll against Firefox CI first. Then submit one task to the
+canary pool and trace it from pending demand to the HTTP launch, worker claim,
+and reported result.
 
 ## First implementation on one host
 
 1. Configure a dedicated canary worker pool and start with one phone. The host
    inventory maps each phone's hardware serial to a stable Taskcluster worker ID
-   and pool. Confirm the worker registration and credential setup with
-   Firefox CI. [Taskcluster static provider](https://docs.taskcluster.net/docs/reference/core/worker-manager/static)
-2. Run the manager and launcher in one service. In each poll, count workers
+   and pool. Confirm the standalone worker credential setup with Firefox CI.
+2. Run the manager and launcher on the same host. In each poll, count workers
    already starting or waiting for a claim against pending demand. Cap starts
    by the number of ready phones and the host concurrency limit. Pending counts
    can lag and a worker may start after the queue clears, so bound its idle wait.
@@ -107,6 +130,29 @@ configuration used by `lt_run_cmd`.
 [Raw diagnostic job](../mozilla_bitbar_devicepool/lambdatest/run_cmd.py) ·
 [Mozilla v10 post-job hook](../mozilla_bitbar_devicepool/lambdatest/user_scripts/v10-disable-network-capture/hyperexecute.yaml.tmpl)
 
+### Office device inventory and concurrency
+
+The office tower is intended to hold a diverse Android inventory for occasional
+tests. Track model, Android version, hardware serial, and physical USB slot.
+Each request needs a matching available phone. Keep attached capacity and the
+active-test limit as separate settings.
+
+Use several externally powered hubs on separate upstream ports, keep some
+direct ports available, and map the real topology with `lsusb -t`. The Galaxy A55
+uses USB 2.0. A55s on the same hub share its USB 2.0 uplink even when the hub
+also supports USB 3. Validate that the full inventory enumerates and stays
+charged. Add independent USB controllers if concurrent USB transfers show
+contention.
+[Samsung A55 specs](https://www.samsung.com/uk/smartphones/galaxy-a/galaxy-a55-5g-awesome-iceblue-128gb-sm-a556blbaeub/) ·
+[USB hub architecture](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-faq--introductory-level)
+
+Treat 16–24 attached phones and four active one-off tests as sizing targets to
+validate on the Dell tower. Try eight concurrent tests once four are stable.
+For Raptor, compare one and two phones against the single-phone baseline before
+raising concurrency. Mozilla previously reported seven to eight phones per
+BitBar host and observed host CPU contention during Browsertime runs.
+[BitBar capacity and host contention](https://bugzilla.mozilla.org/show_bug.cgi?id=1814835)
+
 ## Phone networking over USB
 
 The intended direction is Android → USB → Linux host → wired Ethernet. Android
@@ -124,6 +170,15 @@ the required HTTPS endpoints before the worker starts claiming tasks. Check
 that harness cleanup of ADB reverse mappings leaves the relay functional, and
 that device provisioning can handle the VPN consent prompt.
 [Gnirehtet](https://github.com/Genymobile/gnirehtet)
+
+On Ubuntu, `adb reverse` carries traffic over USB to the Gnirehtet relay on
+container loopback. The relay opens outbound connections through Docker's
+normal networking and the host's wired uplink. The Mac demo uses an extra
+`socat` forward and published loopback port because the Mac runs the ADB server.
+
+For the PoC, the image pins the Gnirehtet release and verifies its SHA-256.
+Before wider rollout, review the source, build the APK and relay from a pinned
+revision, and sign the APK with a key we control.
 
 Measure Raptor variance and ADB transfer times with both phones active. The
 relay and test tooling share the ADB transport, so traffic from the relay can
@@ -290,9 +345,10 @@ if host certificate provisioning and rotation are already available.
   `device` state. Confirm that Android can make an HTTPS request over USB with
   Wi-Fi and mobile data off, then reconnect the phone and repeat through the
   same `POST /start` endpoint.
-- Run a real Firefox CI task end to end and check live logs, artifacts, and worker
-  identity. Before submitting a standalone Raptor job, compare its bootstrap with
-  the production worker and verify archive extraction and baseline-profile
+- Observe a real Firefox CI canary task in `mmd`, confirm that it triggers a
+  single launch, and check live logs, artifacts, and worker identity. Before
+  submitting a standalone Raptor job, compare its bootstrap with the
+  production worker and verify archive extraction and baseline-profile
   generation before the harness can clear or uninstall Fenix.
 - After the first task, verify that cleanup and reboot complete automatically,
   then run a second task on the same phone. Compare kernel boot IDs to verify

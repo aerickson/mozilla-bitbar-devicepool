@@ -192,7 +192,9 @@ def configure_device_groups(update_bitbar=False):
         devices_cache[device["displayName"]] = device
 
     device_groups_config = CONFIG["device_groups"]
+    device_group_os_types = CONFIG.get("device_group_os_types", {})
     for device_group_name in device_groups_config:
+        group_os_type = device_group_os_types.get(device_group_name)
         logger.info("configure_device_groups: configuring group {}".format(device_group_name))
         device_group_config = device_groups_config[device_group_name]
         if device_group_config is None:
@@ -208,13 +210,18 @@ def configure_device_groups(update_bitbar=False):
             )
         elif len(bitbar_device_groups) == 1:
             bitbar_device_group = bitbar_device_groups[0]
+            if group_os_type and bitbar_device_group.get("osType") != group_os_type:
+                actual_os_type = bitbar_device_group.get("osType")
+                raise ConfigurationException(
+                    f"Device group {device_group_name} has OS type {actual_os_type}, expected {group_os_type}."
+                )
             logger.debug(
                 "configure_device_groups: configuring group {} to use {}".format(device_group_name, bitbar_device_group)
             )
         else:
             # no such device group. create it.
             if update_bitbar:
-                bitbar_device_group = create_device_group(device_group_name)
+                bitbar_device_group = create_device_group(device_group_name, ostype=group_os_type or "ANDROID")
                 logger.debug(
                     "configure_device_groups: configuring group {} to use newly created group {}".format(
                         device_group_name, bitbar_device_group

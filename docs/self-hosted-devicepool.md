@@ -90,6 +90,62 @@ affect measurements. If the relay changes workload behavior, evaluate an
 Ethernet-over-USB mode supported by the pilot hardware while keeping phone Wi-Fi
 off.
 
+### One-phone proof of concept on the Mac
+
+The phone plugs into the Mac via a USB data cable. ADB and the Gnirehtet relay
+run inside one Linux Docker container. The Linux Docker engine must see the
+phone as a USB device, and the worker container receives only that device node.
+The PoC tests the launch and networking paths independently of Taskcluster.
+
+Docker Desktop can import a USB/IP device into its Linux VM. An exporter on
+macOS has to share the physical phone first. One candidate, `usbipd-mac`, has
+documented a case where USB import succeeds but ADB does not finish its
+handshake. Use `adb devices -l` inside the container to check that the phone
+reaches `device` state. If that route fails, use a QEMU-backed Linux VM on the
+Mac with USB forwarding, and run Docker and the launcher inside the VM. The
+same container and launcher also run on native Linux.
+[Docker Desktop USB/IP](https://docs.docker.com/desktop/features/usbip/) ·
+[usbipd-mac ADB validation](https://github.com/beriberikix/usbipd-mac/blob/main/Documentation/development/android-adb-validation.md) ·
+[UTM USB forwarding](https://docs.getutm.app/guest-support/sharing/usb/)
+
+Build the PoC image, then give the local launcher the spare phone's serial. Run
+these commands from the repo root on the Linux Docker host or inside the Linux
+guest. The launcher resolves the USB node from that serial on each request.
+When running the launcher on macOS against Docker Desktop, add `--usb-device`
+with the current `/dev/bus/usb/BBB/DDD` node from Docker Desktop's Linux VM.
+
+```sh
+docker build -t devicepool-usb-phone:poc poc/usb-phone
+python3 poc/usb-phone/launcher.py --serial PHONE_SERIAL
+```
+
+From another terminal on the launcher host, call the endpoint and follow the
+container log. The launcher binds to loopback, accepts `POST /start` with an
+empty body, and returns `202` with a container ID. A second start while the phone
+is occupied returns `409`. The image and device come from the local launcher
+configuration. A dedicated Docker volume preserves the container's ADB key.
+
+```sh
+curl -i -X POST http://127.0.0.1:8080/start
+docker logs -f devicepool-usb-phone
+```
+
+Approve the container's ADB key and Android's VPN prompt on first use. Turn off
+phone Wi-Fi and mobile data, then load an HTTPS page in Firefox on the phone.
+For the office-style test also use Ethernet on the Mac. Stop the container with
+`docker stop devicepool-usb-phone`. Reconnect the phone and repeat the request.
+On Linux the next request should find the new USB node automatically.
+
+**Mac test, December 10, 2026.** On macOS 26.7.3 with Docker Desktop 4.101,
+the Mac's ADB server authorized a Pixel 7 over USB. After releasing it from
+the Mac ADB server, a temporary loopback-only build of `usbipd-mac` (`1c2ab45`)
+exported the phone. Docker Desktop imported it and exposed a USB device node.
+The live HTTP call returned `202` and a second start returned `409`. ADB inside
+the worker detected the phone's serial but stayed `offline` with Debian ADB
+29.0.6 and 34.0.5. The 34.0.5 libusb backend also reported `offline`. The
+reverse-tethering test remains pending because the worker did not reach
+Android authorization.
+
 ## Adding a second host
 
 Run a host agent alongside Docker. Each agent opens an outbound HTTPS connection

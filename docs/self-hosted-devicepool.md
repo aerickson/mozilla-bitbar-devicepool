@@ -8,9 +8,9 @@ Docker containers that run Generic Worker. The execution path uses our hosts,
 Docker, and Firefox CI Taskcluster and has no dependency on LambdaTest or Bitbar.
 Start with one host and keep the same division of responsibilities when we add more.
 
-Use wired networking for the office pilot. The Linux host connects over Ethernet
-and shares that connection with the test phones over USB, with phone Wi-Fi off
-to avoid adding radio load to the office network.
+The office pilot will use an Ubuntu host connected over Ethernet. The host
+shares that connection with the test phones over USB, with phone Wi-Fi off to
+avoid adding radio load to the office network.
 
 ## Who dispatches what
 
@@ -110,8 +110,8 @@ python3 poc/usb-phone/launcher.py --host-adb --serial PHONE_SERIAL
 From another terminal, run `curl -i -X POST http://127.0.0.1:8080/start` and
 `docker logs -f devicepool-usb-phone`. Approve Android's VPN prompt when it
 appears. Put the phone in airplane mode, keep Wi-Fi off, and load a page from
-the phone. For the office pilot, use Ethernet on the Mac. Stop the Android
-Gnirehtet session from its notification before stopping the worker with
+the phone. Stop the Android Gnirehtet session from its notification before
+stopping the worker with
 `docker stop devicepool-usb-phone`.
 
 **Mac demo verified, December 10, 2026.** The HTTP launcher returned `202`
@@ -243,6 +243,11 @@ if host certificate provisioning and rotation are already available.
 
 ## Pilot acceptance
 
+- On the Ubuntu host, pass one attached phone's USB device directly into the
+  worker container and verify that the container's own ADB server reaches
+  `device` state. Confirm that Android can make an HTTPS request over USB with
+  Wi-Fi and mobile data off, then reconnect the phone and repeat through the
+  same `POST /start` endpoint.
 - Run a real Firefox CI task end to end and check live logs, artifacts, and worker
   identity. Before submitting a standalone Raptor job, compare its bootstrap with
   the production worker and verify archive extraction and baseline-profile
@@ -262,7 +267,7 @@ if host certificate provisioning and rotation are already available.
 
 ## Open decisions
 
-- Which host, phone model, and worker pool should we use for the pilot?
+- Which phone model and Taskcluster worker pool should we use for the pilot?
 - Does direct USB passthrough cover the harness's ADB forwarding and reboot
   behavior? If it falls short, evaluate a host-managed ADB service that exposes
   only the assigned phone and verify forwarding and reverse forwarding again.

@@ -1,0 +1,101 @@
+"""Run a one-phone PoC on the Linux machine that runs Docker."""
+
+import argparse
+import json
+import re
+import subprocess
+from functools import partial
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+CONTAINER = "devicepool-usb-phone"
+IMAGE = "devicepool-usb-phone:poc"
+
+
+def find_usb_device(serial, sysfs=Path("/sys/bus/usb/devices")):
+    matches = [file.parent for file in sysfs.glob("*/serial") if file.read_text().strip() == serial]
+    if len(matches) != 1:
+        raise ValueError("Expected one USB device with the configured serial on the Linux Docker host")
+    device = matches[0]
+    bus = int((device / "busnum").read_text())
+    number = int((device / "devnum").read_text())
+    return f"/dev/bus/usb/{bus:03}/{number:03}"
+
+
+class Launcher(BaseHTTPRequestHandler):
+    def __init__(self, *args, docker_command, usb_device, serial):
+        self.docker_command = docker_command
+        self.usb_device = usb_device
+        self.serial = serial
+        super().__init__(*args)
+
+    def respond(self, status, **data):
+        payload = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_POST(self):
+        if self.path != "/start":
+            self.respond(HTTPStatus.NOT_FOUND, error="Use POST /start")
+            return
+        if self.headers.get("Origin") or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+            self.respond(HTTPStatus.FORBIDDEN, error="Use the local command-line endpoint")
+            return
+        if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
+            self.respond(HTTPStatus.BAD_REQUEST, error="The request takes no body")
+            return
+
+        try:
+            device = self.usb_device or find_usb_device(self.serial)
+            command = [*self.docker_command, "--device", device, IMAGE]
+            launch = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE, error=str(exc))
+            return
+
+        if launch.returncode == 0:
+            self.respond(HTTPStatus.ACCEPTED, container_id=launch.stdout.strip())
+        elif "container name" in launch.stderr and "already in use" in launch.stderr:
+            self.respond(HTTPStatus.CONFLICT, error="A container already holds the phone")
+        else:
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE, error=launch.stderr.strip())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serial", required=True, help="Android USB serial")
+    parser.add_argument("--usb-device", help="Override automatic USB node lookup on the Linux Docker host")
+    parser.add_argument("--port", type=int, default=8080)
+    args = parser.parse_args()
+    if args.usb_device and not re.fullmatch(r"/dev/bus/usb/[0-9]{3}/[0-9]{3}", args.usb_device):
+        parser.error("--usb-device must be a /dev/bus/usb/BBB/DDD node")
+
+    docker_command = [
+        "docker",
+        "run",
+        "--detach",
+        "--rm",
+        "--init",
+        "--name",
+        CONTAINER,
+        "--pull=never",
+        "--volume",
+        "devicepool-usb-phone-adb:/root/.android",
+        "--env",
+        f"ANDROID_SERIAL={args.serial}",
+    ]
+    handler = partial(Launcher, docker_command=docker_command, usb_device=args.usb_device, serial=args.serial)
+    with HTTPServer(("127.0.0.1", args.port), handler) as server:
+        print(f"Listening on http://127.0.0.1:{server.server_port}/start", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

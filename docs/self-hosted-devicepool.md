@@ -81,14 +81,31 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
    from the phone's identity before launch since the node can change on reconnect.
    Bring up USB networking and check connectivity from Android before starting
    Generic Worker.
-4. After the worker exits, collect its startup and exit logs, clean up the phone,
-   and confirm it is online before offering it again. Quarantine a device that
-   fails recovery and record the reason. Label containers with the phone and
-   launch ID so the service can recover reservations after a restart.
+4. After the worker exits, collect its startup and exit logs and keep the phone
+   reserved through cleanup and reboot. Wait for Android to finish booting and
+   for ADB to reconnect before offering the phone again. Quarantine a device
+   that fails recovery and record the reason. Label containers with the phone
+   and launch ID so the service can recover reservations after a restart.
 
 Record the host, phone, worker pool, image version, launch ID, and Taskcluster
 task and run IDs where available. That gives operators a way to connect a
 Treeherder result to the host's USB and container events.
+
+### Reboot between jobs
+
+The Ubuntu pilot will explicitly reboot phones between jobs. Cleanup also needs
+to clear the agreed test app data, profiles, and files. The next worker will
+restore USB networking and verify connectivity before claiming a task.
+
+On December 10, 2026, two separate raw HyperExecute `lt_run_cmd` jobs ran on the
+same LambdaTest `test-1` phone without our reboot hook. Both read
+`/proc/sys/kernel/random/boot_id` and `/proc/uptime`. The boot ID stayed the same
+and uptime increased by 395.27 seconds, confirming that the phone did not reboot
+between those sessions. Our regular LambdaTest v10 job explicitly requests a
+reboot in its post-job hook. The probe covered the raw private-cloud job
+configuration used by `lt_run_cmd`.
+[Raw diagnostic job](../mozilla_bitbar_devicepool/lambdatest/run_cmd.py) ·
+[Mozilla v10 post-job hook](../mozilla_bitbar_devicepool/lambdatest/user_scripts/v10-disable-network-capture/hyperexecute.yaml.tmpl)
 
 ## Phone networking over USB
 
@@ -277,6 +294,9 @@ if host certificate provisioning and rotation are already available.
   identity. Before submitting a standalone Raptor job, compare its bootstrap with
   the production worker and verify archive extraction and baseline-profile
   generation before the harness can clear or uninstall Fenix.
+- After the first task, verify that cleanup and reboot complete automatically,
+  then run a second task on the same phone. Compare kernel boot IDs to verify
+  the reboot and confirm USB networking returns before the second task is claimed.
 - Run two phones concurrently. Reboot or unplug one during a task and verify
   that the other task keeps running, the affected run follows the Taskcluster
   infrastructure failure path, and the affected phone regains USB network access

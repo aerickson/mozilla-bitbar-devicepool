@@ -103,6 +103,17 @@ inventory. Rotation or revocation is per host. Keep tokens out of logs, URLs,
 and worker containers. This is separate from Taskcluster worker authentication.
 [Bearer token transport](https://www.rfc-editor.org/rfc/rfc6750.html#section-5.3)
 
+Certificate verification lets the agent confirm it is talking to the manager
+before sending its token or accepting a start instruction. A TLS connection with
+verification disabled can encrypt traffic to an impostor. A TLS pre-shared key
+can authenticate peers without certificates because both sides prove possession
+of the key during the handshake. For the pilot, use ordinary HTTPS so agents can
+use standard HTTP clients and the system trust store. Use an existing ingress
+with automated renewal if available, or an ACME-capable reverse proxy on a
+standalone manager. Only the manager's HTTPS endpoint needs a certificate.
+[TLS 1.3 authentication](https://www.rfc-editor.org/rfc/rfc8446.html#section-1) ·
+[Caddy automated renewal](https://caddyserver.com/docs/automatic-https)
+
 The agent accepts a typed `start` instruction and constructs the Docker launch
 from local configuration, including the approved image and device mapping. The
 wire protocol has no shell command, Docker socket, or port-forwarding operation.

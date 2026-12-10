@@ -1,0 +1,5 @@
+poll_interval_seconds: 30
+pools:
+  proj-autophone/gecko-t-self-hosted-test-1:
+    # Set this to the launcher URL to enable worker launches for this pool.
+    launch_url: null

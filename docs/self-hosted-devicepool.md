@@ -68,20 +68,24 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
 
 ## `mmd` PoC
 
-`mmd` is a Python console entry point beside `mbd` and `mld`. It watches one
-pool, defaulting to the proposed canary `proj-autophone/gecko-t-self-hosted-test-1`.
-It uses the existing Taskcluster client for pending counts and polls every 30
-seconds by default. A failed lookup is logged and retried on the next poll.
+`mmd` is a Python console entry point beside `mbd` and `mld`. It reads
+[config/mmd.yml](../config/mmd.yml) by default. The checked-in config polls
+`proj-autophone/gecko-t-self-hosted-test-1` every 30 seconds in dry-run mode.
 
 ```sh
-poetry run mmd --once --dry-run
-poetry run mmd --launch-url http://127.0.0.1:8080/start
+poetry run mmd
 ```
 
-Launches are enabled by supplying `--launch-url`. A positive count triggers the
-existing local `POST /start` endpoint. The launcher is configured with the phone and
-image. Treat `202` as a container launch and `409` as an occupied phone. The
-queue count is an estimate of demand. Generic Worker claims the actual task
+Set a pool's `launch_url` to its launcher's `/start` endpoint to enable launches.
+Use `null` for a read-only pool. Add entries under `pools` to monitor more pools
+in the same process. Each active entry needs its own launcher URL, and that
+launcher's Generic Worker config must name the same pool. The current launcher
+owns one phone. Multiple phones on one host need per-device reservations and
+container identities.
+
+A positive pending count triggers `POST /start`. HTTP `202` means a container
+started and `409` means the phone is occupied. A lookup failure on one pool
+is logged and retried on the next poll. Generic Worker claims the actual task
 and reports its result to Taskcluster.
 
 ### Enable the canary worker
@@ -117,8 +121,9 @@ tasks because the Generic Worker insecure engine runs them as the same Unix
 user that can read the worker credentials. Omit `--worker-config` to run the
 networking-only demo.
 
-Verify the read-only `mmd` poll, start it with `--launch-url`, and submit one
-canary task. Trace the pending count, HTTP launch, worker claim, and reported
+Verify the read-only `mmd` poll, then set `launch_url` to
+`http://127.0.0.1:8080/start` for the canary pool and restart `mmd`. Submit one
+canary task and trace the pending count, HTTP launch, worker claim, and reported
 result. Confirm the Android VPN prompt has been approved and keep Wi-Fi and
 mobile data off while verifying USB networking.
 

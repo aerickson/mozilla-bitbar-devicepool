@@ -2,22 +2,63 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this file,
 # You can obtain one at http://mozilla.org/MPL/2.0/.
 
-"""Monitor a Firefox CI pool and start the single-phone Docker worker."""
+"""Monitor Firefox CI pools and request Android worker launches."""
 
 import argparse
 import logging
-import math
 import time
 from http import HTTPStatus
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
+import yaml
 from taskcluster.exceptions import TaskclusterFailure
 
 from mozilla_bitbar_devicepool.taskcluster_client import TaskclusterClient
 
 DEFAULT_POOL = "proj-autophone/gecko-t-self-hosted-test-1"
+DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "mmd.yml"
+DEFAULT_INTERVAL = 30
 LAUNCH_TIMEOUT = 25
 logger = logging.getLogger(__name__)
+
+
+def load_config(path):
+    """Read the manager's polling interval and pool-to-launcher mapping."""
+    with path.open(encoding="utf-8") as config_file:
+        config = yaml.safe_load(config_file)
+    if not isinstance(config, dict) or config.keys() - {"poll_interval_seconds", "pools"}:
+        raise ValueError("expected a mapping with poll_interval_seconds and pools")
+
+    pools = config.get("pools")
+    if not isinstance(pools, dict) or not pools:
+        raise ValueError("pools must be a nonempty mapping")
+
+    launch_urls = {}
+    for pool, settings in pools.items():
+        if not isinstance(settings, dict) or settings.keys() - {"launch_url"}:
+            raise ValueError(f"{pool}: expected a mapping with an optional launch_url")
+        launch_urls[pool] = settings.get("launch_url")
+    return config.get("poll_interval_seconds", DEFAULT_INTERVAL), launch_urls
+
+
+def validate_pools(pools):
+    launch_urls = set()
+    for pool, launch_url in pools.items():
+        parts = pool.split("/") if isinstance(pool, str) else []
+        if len(parts) != 2 or any(not part or any(char.isspace() for char in part) for part in parts):
+            raise ValueError("pool IDs must be provisioner/worker-type pairs")
+        if launch_url is None:
+            continue
+        if not isinstance(launch_url, str):
+            raise TypeError(f"{pool}: launch_url must be an HTTP or HTTPS URL")
+        url = urlsplit(launch_url)
+        if url.scheme not in {"http", "https"} or not url.hostname:
+            raise ValueError(f"{pool}: launch_url must be an HTTP or HTTPS URL")
+        if launch_url in launch_urls:
+            raise ValueError(f"{pool}: each active pool needs its own launcher URL")
+        launch_urls.add(launch_url)
 
 
 def poll_once(client, pool, launch_url):
@@ -57,30 +98,46 @@ def poll_once(client, pool, launch_url):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pool", default=DEFAULT_POOL, help=f"Taskcluster pool ID (default: {DEFAULT_POOL})")
-    parser.add_argument("--interval", type=float, default=30, help="Seconds between polls (default: 30)")
+    parser.add_argument("--config", type=Path, help="YAML config file (default: config/mmd.yml in the checkout)")
+    parser.add_argument("--pool", help="Poll only this Taskcluster pool")
+    parser.add_argument("--interval", type=float, help="Override seconds between polls")
     parser.add_argument("--once", action="store_true", help="Poll once and exit")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--dry-run", action="store_true", help="Report launch decisions without starting workers (default)"
-    )
+    mode.add_argument("--dry-run", action="store_true", help="Disable launches for all monitored pools")
     mode.add_argument("--launch-url", help="Enable launches via the PoC HTTP endpoint, including /start")
     args = parser.parse_args(argv)
 
-    pool_parts = args.pool.split("/")
-    if len(pool_parts) != 2 or any(not part or any(char.isspace() for char in part) for part in pool_parts):
-        parser.error("--pool must be a provisioner/worker-type pair")
-    if not math.isfinite(args.interval) or args.interval <= 0:
-        parser.error("--interval must be a finite number greater than zero")
+    config_path = args.config or DEFAULT_CONFIG
+    interval, pools = DEFAULT_INTERVAL, {DEFAULT_POOL: None}
+    try:
+        if args.config is not None or config_path.exists():
+            interval, pools = load_config(config_path)
+        validate_pools(pools)
+        if args.pool is not None:
+            pools = {args.pool: pools.get(args.pool)}
+        if args.launch_url is not None:
+            if len(pools) != 1:
+                raise ValueError("--launch-url requires a single pool; select one with --pool")
+            pools = dict.fromkeys(pools, args.launch_url)
+        validate_pools(pools)
+        if args.interval is not None:
+            interval = args.interval
+        if type(interval) not in (int, float) or not 0 < float(interval) < float("inf"):
+            raise ValueError("poll interval must be a finite number greater than zero")
+    except (OSError, OverflowError, TypeError, ValueError, yaml.YAMLError) as exc:
+        parser.error(str(exc))
 
     logger.setLevel(logging.INFO)
     try:
         client = TaskclusterClient()
         while True:
-            success = poll_once(client, args.pool, args.launch_url)
+            success = True
+            for pool, launch_url in pools.items():
+                if not poll_once(client, pool, None if args.dry_run else launch_url):
+                    success = False
             if args.once:
                 return 0 if success else 1
-            time.sleep(args.interval)
+            time.sleep(interval)
     except KeyboardInterrupt:
         return 0
 

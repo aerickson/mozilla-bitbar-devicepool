@@ -29,6 +29,66 @@ def test_monitor_defaults_to_dry_run(services, caplog):
     assert "would request a worker launch" in caplog.text
 
 
+def test_default_config_routes_each_pool_to_its_launcher(services, monkeypatch, tmp_path):
+    client, post = services
+    client.get_pending_tasks.side_effect = [TaskclusterFailure("unavailable"), 2, 1]
+    post.return_value.status_code = 202
+    config = tmp_path / "mmd.yml"
+    config.write_text(
+        "poll_interval_seconds: 5\n"
+        "pools:\n"
+        "  example/test-1:\n"
+        "    launch_url: http://127.0.0.1:8081/start\n"
+        "  example/test-2:\n"
+        "    launch_url: http://127.0.0.1:8082/start\n"
+        "  example/test-3:\n"
+        "    launch_url: http://127.0.0.1:8083/start\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mmd, "DEFAULT_CONFIG", config)
+    wait = Mock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr(mmd.time, "sleep", wait)
+
+    assert mmd.main([]) == 0
+    assert [call.args for call in client.get_pending_tasks.call_args_list] == [
+        ("example", "test-1"),
+        ("example", "test-2"),
+        ("example", "test-3"),
+    ]
+    assert [call.args[0] for call in post.call_args_list] == [
+        "http://127.0.0.1:8082/start",
+        "http://127.0.0.1:8083/start",
+    ]
+    wait.assert_called_once_with(5)
+
+
+def test_pool_override_does_not_launch_a_different_pool(services, tmp_path):
+    client, post = services
+    config = tmp_path / "mmd.yml"
+    config.write_text(f"pools:\n  example/test-1:\n    launch_url: {LAUNCH_URL}\n", encoding="utf-8")
+
+    assert mmd.main(["--config", str(config), "--pool", "example/test-2", "--once"]) == 0
+    client.get_pending_tasks.assert_called_once_with("example", "test-2")
+    post.assert_not_called()
+
+
+def test_config_rejects_a_shared_launcher(services, tmp_path, capsys):
+    client, post = services
+    config = tmp_path / "mmd.yml"
+    config.write_text(
+        f"pools:\n  example/test-1:\n    launch_url: {LAUNCH_URL}\n  example/test-2:\n    launch_url: {LAUNCH_URL}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit) as error:
+        mmd.main(["--config", str(config), "--once"])
+
+    assert error.value.code == 2
+    assert "each active pool needs its own launcher URL" in capsys.readouterr().err
+    client.get_pending_tasks.assert_not_called()
+    post.assert_not_called()
+
+
 @pytest.mark.parametrize("pending", [0, -1, True, "1"])
 def test_only_valid_pending_work_can_launch(services, pending):
     client, post = services

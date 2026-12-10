@@ -8,6 +8,10 @@ Docker containers that run Generic Worker. The execution path uses our hosts,
 Docker, and Firefox CI Taskcluster and has no dependency on LambdaTest or Bitbar.
 Start with one host and keep the same division of responsibilities when we add more.
 
+Use wired networking for the office pilot. The Linux host connects over Ethernet
+and shares that connection with the test phones over USB, with phone Wi-Fi off
+to avoid adding radio load to the office network.
+
 ## Who dispatches what
 
 **The devicepool manager decides which phone to start.** It reads pending counts
@@ -51,6 +55,8 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
    with only that phone's USB device passed through and an ADB server inside the
    container. The host service holds Docker access. Resolve the current USB node
    from the phone's identity before launch since the node can change on reconnect.
+   Bring up USB networking and check connectivity from Android before starting
+   Generic Worker.
 4. After the worker exits, collect its startup and exit logs, clean up the phone,
    and confirm it is online before offering it again. Quarantine a device that
    fails recovery and record the reason. Label containers with the phone and
@@ -59,6 +65,30 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
 Record the host, phone, worker pool, image version, launch ID, and Taskcluster
 task and run IDs where available. That gives operators a way to connect a
 Treeherder result to the host's USB and container events.
+
+## Phone networking over USB
+
+The intended direction is Android → USB → Linux host → wired Ethernet. Android
+calls the opposite direction USB tethering, so the pilot needs **USB reverse
+tethering**. Keep phone Wi-Fi off and disable mobile data during validation so a
+fallback route cannot mask an issue with USB. The host uses its Ethernet uplink
+for the manager and Taskcluster connections as well.
+[Android tethering](https://support.google.com/android/answer/9059108)
+
+Evaluate an ADB-based relay such as Gnirehtet on the pilot phones. It uses an
+Android VPN interface and relays IPv4 TCP and UDP. Start with the relay in the
+same per-phone container as the ADB server so it shares the existing USB
+assignment and worker lifecycle. Check that Android can resolve DNS and reach
+the required HTTPS endpoints before the worker starts claiming tasks. Check
+that harness cleanup of ADB reverse mappings leaves the relay functional, and
+that device provisioning can handle the VPN consent prompt.
+[Gnirehtet](https://github.com/Genymobile/gnirehtet)
+
+Measure Raptor variance and ADB transfer times with both phones active. The
+relay and test tooling share the ADB transport, so traffic from the relay can
+affect measurements. If the relay changes workload behavior, evaluate an
+Ethernet-over-USB mode supported by the pilot hardware while keeping phone Wi-Fi
+off.
 
 ## Adding a second host
 
@@ -129,7 +159,9 @@ if host certificate provisioning and rotation are already available.
   generation before the harness can clear or uninstall Fenix.
 - Run two phones concurrently. Reboot or unplug one during a task and verify
   that the other task keeps running, the affected run follows the Taskcluster
-  infrastructure failure path, and the phone re-enters service only after recovery.
+  infrastructure failure path, and the affected phone regains USB network access
+  before its next worker claims a task. Keep Wi-Fi and mobile data off on both
+  phones throughout this test.
 - Restart the manager while a worker runs. Verify that it discovers the existing
   container and cannot double-book the phone. On two hosts, also retry a start
   after dropping the check-in reply. Confirm that a revoked token cannot check

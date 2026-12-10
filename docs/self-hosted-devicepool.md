@@ -19,13 +19,17 @@ real hardware. Taskcluster already provides the job lifecycle. The main Ubuntu
 validation is whether a worker can own the USB connection directly and release
 the phone in a state the next worker can use.
 
-| Status | What we know and what remains |
-| --- | --- |
-| **Proven on a real phone** | `POST /start` launched a Docker worker and returned `409` on a second start while the worker was running. Inside the container, the ADB client controlled a USB-connected Pixel 7 through the Mac's ADB server and started Gnirehtet. The phone reached a public HTTP site in airplane mode with Wi-Fi off. Other apps worked in a manual check. |
-| **Established in Firefox CI** | Generic Worker already claims Taskcluster jobs and reports results, live logs, and artifacts. The existing Android bootstrap and worker-to-pool mapping give us the integration pattern. Run one canary task on Ubuntu to verify that the existing payload works with this worker image and phone setup. |
-| **Implemented, awaiting Ubuntu validation** | The launcher has a direct USB mode that resolves the phone's current device node by serial and passes it through to the container. A fixture verified lookup after the node number changes. On Ubuntu, verify that the container's own ADB server reaches `device` state, that the phone can reach a public HTTPS endpoint with its radios off, and that unplugging and reconnecting the phone works on the next start. |
-| **Known work for an unattended host** | Add readiness checks before the worker claims a task, phone cleanup after each task, reservation recovery after a launcher restart, and quarantine with a visible reason for phones that fail recovery. |
-| **Operational unknowns** | Measure how reliably ADB and reverse tethering recover after a reboot. Run two phones at once to find out whether shared USB or host resources affect recovery or Raptor measurements. |
+These percentages are rough shares of the scope for an unattended Ubuntu host.
+They include existing capabilities and exclude multi-host dispatch. They reflect
+engineering judgment rather than measured effort or Ubuntu completion.
+
+| Status | Estimated share | What we know and what remains |
+| --- | ---: | --- |
+| **Proven on a real phone** | **25%** | `POST /start` launched a Docker worker and returned `409` on a second start while the worker was running. Inside the container, the ADB client controlled a USB-connected Pixel 7 through the Mac's ADB server and started Gnirehtet. The phone reached a public HTTP site in airplane mode with Wi-Fi off. Other apps worked in a manual check. |
+| **Established in Firefox CI** | **30%** | Generic Worker already claims Taskcluster jobs and reports results, live logs, and artifacts. The existing Android bootstrap and worker-to-pool mapping give us the integration pattern. Run one canary task on Ubuntu to verify that the existing payload works with this worker image and phone setup. |
+| **Implemented, awaiting Ubuntu validation** | **15%** | The launcher has a direct USB mode that resolves the phone's current device node by serial and passes it through to the container. A fixture verified lookup after the node number changes. On Ubuntu, verify that the container's own ADB server reaches `device` state, that the phone can reach a public HTTPS endpoint with its radios off, and that unplugging and reconnecting the phone works on the next start. |
+| **Known work for an unattended host** | **20%** | Add readiness checks before the worker claims a task, phone cleanup after each task, reservation recovery after a launcher restart, and quarantine with a visible reason for phones that fail recovery. |
+| **Operational unknowns** | **10%** | Measure how reliably ADB and reverse tethering recover after a reboot. Run two phones at once to find out whether shared USB or host resources affect recovery or Raptor measurements. |
 
 Start with one phone on Ubuntu. Verify direct USB and public HTTPS, then run one
 real Taskcluster task. Verify cleanup and run a second task on the same phone.

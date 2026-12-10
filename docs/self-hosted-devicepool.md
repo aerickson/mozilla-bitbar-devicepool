@@ -68,13 +68,18 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
 
 ## `mmd` PoC
 
-Add `mmd` as a Python console entry point beside `mbd` and `mld`. Start with one
-configured canary pool and one phone. Reuse `TaskclusterClient.get_pending_tasks()`
-to poll pending demand. `--once --dry-run` should show the count and the launch
-decision. If the lookup fails, report the error and wait for the next poll.
+`mmd` is a Python console entry point beside `mbd` and `mld`. It watches one
+pool, defaulting to the proposed canary `proj-autophone/gecko-t-self-hosted-test-1`.
+It uses the existing Taskcluster client for pending counts and polls every 30
+seconds by default. A failed lookup is logged and retried on the next poll.
 
-In launch mode, a positive pending count triggers the existing local
-`POST /start` endpoint. The launcher is already configured with the phone and
+```sh
+poetry run mmd --once --dry-run
+poetry run mmd --launch-url http://127.0.0.1:8080/start
+```
+
+Launches are enabled by supplying `--launch-url`. A positive count triggers the
+existing local `POST /start` endpoint. The launcher is configured with the phone and
 image. Treat `202` as a container launch and `409` as an occupied phone. The
 queue count is an estimate of demand. Generic Worker claims the actual task
 and reports its result to Taskcluster.

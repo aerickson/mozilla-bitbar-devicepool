@@ -62,19 +62,53 @@ Treeherder result to the host's USB and container events.
 
 ## Adding a second host
 
-Put the host launcher behind an authenticated agent API. The manager reads
-inventory and worker state from each agent, then sends a start request to the
-host that physically owns the chosen phone. The API initially needs inventory,
-start, and launch status. Add a drain operation when we need host maintenance
-without interrupting active tasks.
+Run a host agent alongside Docker. Each agent opens an outbound HTTPS connection
+to the manager. The manager uses the reply to dispatch work to the host that owns
+the selected phone. The control API carries inventory, launch requests, and
+launch status. Generic Worker continues to talk directly to Taskcluster for task
+claims, logs, and artifacts. This requires one reachable HTTPS endpoint at the
+manager and zero inbound listeners on the phone hosts.
 
-The host agent must reserve the phone atomically and handle retries of the same
-launch ID without creating a second container. Give each host a heartbeat or
-inventory freshness deadline. The manager stops scheduling on a stale host. The
-host retains local ownership of any running workers and reconciles its containers
-before advertising capacity again. The manager can rebuild its view from the
-agents after a restart. This keeps dispatch safe even if the manager times out
-after the host has already started a worker.
+### Proposed wire protocol
+
+Start with one JSON endpoint, `POST /v1/check-in`, called at a short interval with
+one request in flight per agent. Consider long polling if the interval adds
+meaningful launch latency.
+
+| Direction | Contents |
+| --- | --- |
+| Agent → manager | Current phone IDs, readiness and pool assignments, plus launch IDs and their status. The check-in also serves as the heartbeat. |
+| Manager → agent | Zero or more `start` instructions with a `launch_id`, `phone_id`, `worker_pool_id`, and an expiry. The reply also acknowledges reported launch results. |
+
+Retry delivery with the same launch ID until the agent reports it or the request
+expires. The agent records the reservation durably before starting Docker and
+returns the recorded outcome on duplicate delivery. It rejects expired starts,
+pool mismatches, and starts for phones it no longer considers ready. Terminal
+results are reported until the manager acknowledges them. Docker labels let the
+agent reconcile launches after a crash between reserving a phone and recording
+the container state.
+
+If check-ins stop, the manager stops dispatching to that host. Outstanding starts
+count against available capacity until they are acknowledged or expire. Running
+workers can finish through Taskcluster, and the agent reconciles its containers
+before advertising capacity again. After a manager restart, wait for fresh
+inventory before dispatching to a host.
+
+### Transport and host authentication
+
+Use standard HTTPS with server certificate and hostname validation. Give each
+agent its own randomly generated bearer token, provisioned through host secret
+management. The manager maps that token to exactly one host and its allowed
+inventory. Rotation or revocation is per host. Keep tokens out of logs, URLs,
+and worker containers. This is separate from Taskcluster worker authentication.
+[Bearer token transport](https://www.rfc-editor.org/rfc/rfc6750.html#section-5.3)
+
+The agent accepts a typed `start` instruction and constructs the Docker launch
+from local configuration, including the approved image and device mapping. The
+wire protocol has no shell command, Docker socket, or port-forwarding operation.
+If the manager is reachable over an existing private network or VPN, use it as
+the network path and keep HTTPS and per-host identity. Mutual TLS is an option
+if host certificate provisioning and rotation are already available.
 
 ## Pilot acceptance
 
@@ -87,7 +121,8 @@ after the host has already started a worker.
   infrastructure failure path, and the phone re-enters service only after recovery.
 - Restart the manager while a worker runs. Verify that it discovers the existing
   container and cannot double-book the phone. On two hosts, also retry a start
-  request after dropping its response.
+  after dropping the check-in reply. Confirm that a revoked token cannot check
+  in and that one host's token cannot report inventory for another host.
 - Compare Raptor timing and variance with one and two active phones on the same
   host. Use the results to set host concurrency and decide whether to adjust USB
   topology or CPU allocation before expanding the pool.

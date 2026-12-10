@@ -84,15 +84,49 @@ image. Treat `202` as a container launch and `409` as an occupied phone. The
 queue count is an estimate of demand. Generic Worker claims the actual task
 and reports its result to Taskcluster.
 
-The worker starts ADB and Gnirehtet, then checks connectivity from Android.
-Once the phone is ready, run `generic-worker run --config …` directly with the
-Ronin-style config. Keep the Gnirehtet relay running alongside Generic Worker
-for the duration of the task. After the worker exits, the launcher cleans up
-and reboots the phone.
+### Enable the canary worker
 
-Verify the read-only poll against Firefox CI first. Then submit one task to the
-canary pool and trace it from pending demand to the HTTP launch, worker claim,
-and reported result.
+The image pins Generic Worker 115.0.1, livelog, and the Taskcluster proxy. The
+container starts ADB and Gnirehtet, then waits for Android to receive the
+expected HTTP response from Firefox's connectivity endpoint. Once Android is
+online, the container runs `generic-worker run --config …` as the unprivileged
+`worker` user. Gnirehtet stays up for the task. The container stops the VPN
+session on exit. Automatic reboot and holding the reservation through recovery
+are part of the Ubuntu pilot.
+
+Create the dedicated Firefox CI pool and obtain standalone worker credentials
+scoped to that pool and worker identity. From the repo root, build the image
+and install a private copy of the sample config.
+
+```sh
+docker build -t devicepool-usb-phone:poc poc/usb-phone
+install -m 600 poc/usb-phone/generic-worker.config.example.json "$HOME/mmd-canary.config"
+```
+
+Set `clientId`, `accessToken`, and a stable `workerId` in that copy. Run the
+launcher with the phone's serial. Add `--host-adb` when using the Mac fallback.
+
+```sh
+python3 poc/usb-phone/launcher.py --serial "$PHONE_SERIAL" --worker-config "$HOME/mmd-canary.config"
+```
+
+The launcher mounts the config read-only at runtime, and the container creates
+a private copy for Generic Worker. A Docker volume retains the worker signing
+key. The worker exits after one task or an idle timeout. Use trusted canary
+tasks because the Generic Worker insecure engine runs them as the same Unix
+user that can read the worker credentials. Omit `--worker-config` to run the
+networking-only demo.
+
+Verify the read-only `mmd` poll, start it with `--launch-url`, and submit one
+canary task. Trace the pending count, HTTP launch, worker claim, and reported
+result. Confirm the Android VPN prompt has been approved and keep Wi-Fi and
+mobile data off while verifying USB networking.
+
+The arm64 image reached the claim endpoint on a local stub queue, exited on
+idle, and stopped the relay. With a simulated relay failure, it exited before
+starting Generic Worker. The proposed Firefox CI worker pool returned HTTP 404
+when checked on December 10, 2026. The first real canary still needs the pool,
+worker credentials, and an attached phone.
 
 ## First implementation on one host
 

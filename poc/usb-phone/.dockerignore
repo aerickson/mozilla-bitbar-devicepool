@@ -1,0 +1,5 @@
+*
+!Dockerfile
+!run.sh
+!run-worker.sh
+!taskcluster-v115.0.1.sha256

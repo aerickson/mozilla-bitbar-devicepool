@@ -8,5 +8,10 @@ adb devices -l
 echo "Waiting for USB ADB authorization for the configured phone"
 timeout 90 adb -s "$ANDROID_SERIAL" wait-for-usb-device
 
+if [ -n "${ADB_SERVER_SOCKET:-}" ]; then
+    # The Mac ADB server connects to the published port. Gnirehtet listens only on container loopback.
+    socat TCP4-LISTEN:31417,reuseaddr,fork TCP4:127.0.0.1:31416 &
+fi
+
 export GNIREHTET_APK=/opt/gnirehtet/gnirehtet.apk
 exec java -jar /opt/gnirehtet/gnirehtet.jar run "$ANDROID_SERIAL"

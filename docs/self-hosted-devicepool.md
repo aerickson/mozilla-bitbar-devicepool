@@ -90,7 +90,41 @@ affect measurements. If the relay changes workload behavior, evaluate an
 Ethernet-over-USB mode supported by the pilot hardware while keeping phone Wi-Fi
 off.
 
-### One-phone proof of concept on the Mac
+### One-phone demo with Docker Desktop
+
+Plug the phone into the Mac and authorize macOS ADB. The HTTP launcher starts
+the same worker image used by the direct USB PoC. In this mode the container's
+ADB client uses `host.docker.internal:5037` to reach the Mac ADB server. The
+phone stays on USB. The Gnirehtet relay runs in the worker container and is
+published on the Mac's loopback port `31416`, where the ADB reverse connection
+terminates. Start from the repo root, with `PHONE_SERIAL` set to the spare
+phone's serial.
+
+```sh
+adb start-server
+adb devices -l
+docker build -t devicepool-usb-phone:poc poc/usb-phone
+python3 poc/usb-phone/launcher.py --host-adb --serial PHONE_SERIAL
+```
+
+From another terminal, run `curl -i -X POST http://127.0.0.1:8080/start` and
+`docker logs -f devicepool-usb-phone`. Approve Android's VPN prompt when it
+appears. Put the phone in airplane mode, keep Wi-Fi off, and load a page from
+the phone. For the office pilot, use Ethernet on the Mac. Stop the Android
+Gnirehtet session from its notification before stopping the worker with
+`docker stop devicepool-usb-phone`.
+
+**Mac demo verified, December 10, 2026.** The HTTP launcher returned `202`
+and rejected a second start with `409`. The worker installed and started
+Gnirehtet via macOS ADB over USB. The Pixel 7 received HTTP 200 and the expected
+response body from a temporary Mac HTTP server while in airplane mode with Wi-Fi
+off.
+
+The production equivalent uses the direct USB mode below. It starts its own
+ADB server and keeps the relay in the container with no published port.
+[Docker Desktop host networking](https://docs.docker.com/desktop/features/networking/networking-how-tos/)
+
+### Direct USB proof of concept
 
 The phone plugs into the Mac via a USB data cable. ADB and the Gnirehtet relay
 run inside one Linux Docker container. The Linux Docker engine must see the

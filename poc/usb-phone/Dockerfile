@@ -1,7 +1,7 @@
 FROM debian:bookworm-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends adb ca-certificates curl default-jre-headless unzip \
+    && apt-get install -y --no-install-recommends adb ca-certificates curl default-jre-headless socat unzip \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/gnirehtet

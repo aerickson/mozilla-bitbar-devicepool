@@ -1,4 +1,4 @@
-"""Run a one-phone PoC on the Linux machine that runs Docker."""
+"""Run a one-phone PoC with Docker and an attached Android device."""
 
 import argparse
 import json
@@ -24,10 +24,11 @@ def find_usb_device(serial, sysfs=Path("/sys/bus/usb/devices")):
 
 
 class Launcher(BaseHTTPRequestHandler):
-    def __init__(self, *args, docker_command, usb_device, serial):
+    def __init__(self, *args, docker_command, usb_device, serial, host_adb):
         self.docker_command = docker_command
         self.usb_device = usb_device
         self.serial = serial
+        self.host_adb = host_adb
         super().__init__(*args)
 
     def respond(self, status, **data):
@@ -50,8 +51,17 @@ class Launcher(BaseHTTPRequestHandler):
             return
 
         try:
-            device = self.usb_device or find_usb_device(self.serial)
-            command = [*self.docker_command, "--device", device, IMAGE]
+            if self.host_adb:
+                options = [
+                    "--env",
+                    "ADB_SERVER_SOCKET=tcp:host.docker.internal:5037",
+                    "--publish",
+                    "127.0.0.1:31416:31417",
+                ]
+            else:
+                device = self.usb_device or find_usb_device(self.serial)
+                options = ["--device", device, "--volume", "devicepool-usb-phone-adb:/root/.android"]
+            command = [*self.docker_command, *options, IMAGE]
             launch = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE, error=str(exc))
@@ -68,7 +78,9 @@ class Launcher(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, help="Android USB serial")
-    parser.add_argument("--usb-device", help="Override automatic USB node lookup on the Linux Docker host")
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--usb-device", help="Override automatic USB node lookup on the Linux Docker host")
+    transport.add_argument("--host-adb", action="store_true", help="Connect to macOS ADB through Docker Desktop")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
     if args.usb_device and not re.fullmatch(r"/dev/bus/usb/[0-9]{3}/[0-9]{3}", args.usb_device):
@@ -83,12 +95,12 @@ def main():
         "--name",
         CONTAINER,
         "--pull=never",
-        "--volume",
-        "devicepool-usb-phone-adb:/root/.android",
         "--env",
         f"ANDROID_SERIAL={args.serial}",
     ]
-    handler = partial(Launcher, docker_command=docker_command, usb_device=args.usb_device, serial=args.serial)
+    handler = partial(
+        Launcher, docker_command=docker_command, usb_device=args.usb_device, serial=args.serial, host_adb=args.host_adb
+    )
     with HTTPServer(("127.0.0.1", args.port), handler) as server:
         print(f"Listening on http://127.0.0.1:{server.server_port}/start", flush=True)
         try:

@@ -48,6 +48,7 @@ pytest-mock = "^3.14.0"
 # TODO: use consistent way of differentiating lt vs bb bins
 mbd = 'mozilla_bitbar_devicepool.main:main'
 mld = 'mozilla_bitbar_devicepool.test_run_manager_lt:main'
+mmd = 'mozilla_bitbar_devicepool.test_run_manager_local:main'
 dgr = 'mozilla_bitbar_devicepool.device_group_report:main'
 dgrv3 = 'mozilla_bitbar_devicepool.device_group_report:main_v3'
 dgrlt = 'mozilla_bitbar_devicepool.device_group_report_lt:main'

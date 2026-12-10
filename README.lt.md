@@ -18,6 +18,29 @@ When a phone model name is supplied, every matching physical device must be
 active before `--wait` exits. `--no-tui` (and non-interactive terminals) emits
 one compact status line for each API refresh instead.
 
+## Report Docker host placement
+
+Load your LambdaTest credentials before running the command.
+
+```shell
+poetry run lt_docker_host_report
+poetry run lt_docker_host_report --stdout
+poetry run lt_docker_host_report --json
+```
+
+The report shows every Docker host by default. Each host has a table listing
+its phones, LambdaTest state, latest Taskcluster run, running HyperExecute job
+numbers, quarantine expiry, and links to placement evidence. Phones without a
+verified host appear at the end. The command checks earlier runs when the
+latest log lacks placement evidence. For phones assigned to a configured
+pool, runs from previous pools can provide historical evidence but placement
+requires a matching run from a configured pool. By default, the command saves
+a file like `lt-docker-hosts-20261210T093900Z.md` in the current directory and
+prints its path. The timestamp is UTC. Use `--stdout` for Markdown on standard output
+or `--json` for JSON on standard output. The command emits the partial report
+and exits with status 1 if a Taskcluster pool lookup fails or the HyperExecute
+job scan is incomplete.
+
 ## Pass environment variables to `lt_run_cmd` scripts
 
 Use repeatable `--env NAME=VALUE` arguments to make values available to a

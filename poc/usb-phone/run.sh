@@ -14,4 +14,7 @@ if [ -n "${ADB_SERVER_SOCKET:-}" ]; then
 fi
 
 export GNIREHTET_APK=/opt/gnirehtet/gnirehtet.apk
+if [ -f /run/devicepool-input/generic-worker.config ]; then
+    exec bash /usr/local/lib/devicepool/run-worker.sh
+fi
 exec java -jar /opt/gnirehtet/gnirehtet.jar run "$ANDROID_SERIAL"

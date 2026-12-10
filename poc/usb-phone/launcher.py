@@ -11,6 +11,8 @@ from pathlib import Path
 
 CONTAINER = "devicepool-usb-phone"
 IMAGE = "devicepool-usb-phone:poc"
+WORKER_CONFIG_TARGET = "/run/devicepool-input/generic-worker.config"
+WORKER_SIGNING_KEY = "/var/lib/devicepool-worker/ed25519.key"
 
 
 def find_usb_device(serial, sysfs=Path("/sys/bus/usb/devices")):
@@ -81,6 +83,7 @@ def main():
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--usb-device", help="Override automatic USB node lookup on the Linux Docker host")
     transport.add_argument("--host-adb", action="store_true", help="Connect to macOS ADB through Docker Desktop")
+    parser.add_argument("--worker-config", type=Path, help="Mount a standalone Generic Worker JSON config at runtime")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
     if args.usb_device and not re.fullmatch(r"/dev/bus/usb/[0-9]{3}/[0-9]{3}", args.usb_device):
@@ -98,6 +101,27 @@ def main():
         "--env",
         f"ANDROID_SERIAL={args.serial}",
     ]
+    if args.worker_config is not None:
+        try:
+            config_path = args.worker_config.expanduser().resolve(strict=True)
+            config = json.loads(config_path.read_text())
+        except (OSError, ValueError) as exc:
+            parser.error(f"--worker-config could not be read as JSON: {exc}")
+        if not isinstance(config, dict) or not all(config.get(key) for key in ("clientId", "accessToken")):
+            parser.error("--worker-config must contain the canary worker's clientId and accessToken")
+        if type(config.get("numberOfTasksToRun")) is not int or config["numberOfTasksToRun"] != 1:
+            parser.error("--worker-config must set numberOfTasksToRun to 1")
+        if config.get("ed25519SigningKeyLocation") != WORKER_SIGNING_KEY:
+            parser.error(f"--worker-config must set ed25519SigningKeyLocation to {WORKER_SIGNING_KEY}")
+        docker_command.extend(
+            [
+                "--mount",
+                f"type=bind,source={config_path},target={WORKER_CONFIG_TARGET},readonly",
+                "--volume",
+                "devicepool-usb-phone-worker:/var/lib/devicepool-worker",
+            ]
+        )
+
     handler = partial(
         Launcher, docker_command=docker_command, usb_device=args.usb_device, serial=args.serial, host_adb=args.host_adb
     )

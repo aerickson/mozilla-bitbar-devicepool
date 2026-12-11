@@ -85,7 +85,7 @@ def launcher_has_ready_device(pool, launch_url):
     return any(device["pool"] == pool and device["state"] == "ready" for device in devices)
 
 
-def poll_once(client, pool, launch_url, post=None):
+def poll_once(client, pool, launch_url, post=None, *, dry_run=False):
     """Check the pool and report whether this polling cycle succeeded."""
     provisioner, worker_type = pool.split("/")
     try:
@@ -97,7 +97,7 @@ def poll_once(client, pool, launch_url, post=None):
     if type(pending) is not int or pending < 0:
         logger.error("%s: invalid pending count: %r", pool, pending)
         return False
-    if not pending:
+    if not pending and not (dry_run and launch_url):
         logger.info("%s: 0 pending tasks; no launch", pool)
         return True
     if launch_url is None:
@@ -111,6 +111,10 @@ def poll_once(client, pool, launch_url, post=None):
         return False
     if not ready:
         logger.info("%s: %d pending tasks; no ready phones, waiting", pool, pending)
+        return True
+    if dry_run:
+        decision = "would request a worker launch" if pending else "no launch needed"
+        logger.info("%s: %d pending tasks; ready phone; %s", pool, pending, decision)
         return True
 
     try:
@@ -137,7 +141,13 @@ def main(argv=None):
     parser.add_argument("--interval", type=float, help="Override seconds between polls")
     parser.add_argument("--once", action="store_true", help="Poll once and exit")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--dry-run", action="store_true", help="Disable launches for all monitored pools")
+    mode.add_argument(
+        "--debug",
+        "--dry-run",
+        dest="dry_run",
+        action="store_true",
+        help="Check the queue and device readiness without launching workers",
+    )
     mode.add_argument("--launch-url", help="Enable launches via the PoC HTTP endpoint, including /start")
     args = parser.parse_args(argv)
 
@@ -167,8 +177,7 @@ def main(argv=None):
         while True:
             success = True
             for pool, settings in pools.items():
-                launch_url = None if args.dry_run else settings.get("launch_url")
-                if not poll_once(client, pool, launch_url, settings.get("post")):
+                if not poll_once(client, pool, settings.get("launch_url"), settings.get("post"), dry_run=args.dry_run):
                     success = False
             if args.once:
                 return 0 if success else 1

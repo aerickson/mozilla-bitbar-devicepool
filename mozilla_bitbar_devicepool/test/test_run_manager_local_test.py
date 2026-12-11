@@ -28,15 +28,28 @@ def services(monkeypatch):
     return client, post
 
 
-def test_dry_run_skips_the_configured_launcher(services, caplog):
+@pytest.mark.parametrize(("flag", "pending"), [("--debug", 0), ("--debug", 1), ("--dry-run", 1)])
+def test_debug_checks_readiness_without_launching(services, caplog, flag, pending):
     client, post = services
+    client.get_pending_tasks.return_value = pending
     with caplog.at_level("INFO"):
-        assert mmd.main(["--once", "--dry-run"]) == 0
+        assert mmd.main(["--once", flag]) == 0
 
     client.get_pending_tasks.assert_called_once_with("proj-autophone", "gecko-t-self-hosted-test-1")
-    mmd.requests.get.assert_not_called()
+    mmd.requests.get.assert_called_once_with(
+        "http://127.0.0.1:28480/v1/devices", timeout=mmd.DEVICE_STATUS_TIMEOUT, allow_redirects=False
+    )
     post.assert_not_called()
-    assert "would request a worker launch" in caplog.text
+    assert ("would request a worker launch" if pending else "ready phone; no launch needed") in caplog.text
+
+
+def test_debug_reports_an_unavailable_phone_without_launching(services, caplog):
+    _, post = services
+    mmd.requests.get.return_value.json.return_value = {"devices": [device(state="offline")]}
+
+    assert mmd.main(["--once", "--debug"]) == 0
+    post.assert_not_called()
+    assert "no ready phones, waiting" in caplog.text
 
 
 def test_default_config_routes_each_pool_to_its_launcher(services, monkeypatch, tmp_path):

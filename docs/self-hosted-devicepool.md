@@ -91,6 +91,39 @@ container. HTTP `409` means the phone is occupied, and `503` means the launch
 failed. A queue lookup failure is logged and retried on the next poll. Generic
 Worker claims the actual task and reports its result to Taskcluster.
 
+### Device state
+
+DLL serves `GET /v1/devices` on the same loopback port. The PoC reports its
+configured serial and pool. A networking-only instance reports a null pool.
+
+```json
+{
+  "devices": [
+    {
+      "serial": "example-phone-serial",
+      "pool": "proj-autophone/gecko-t-self-hosted-test-1",
+      "state": "ready"
+    }
+  ]
+}
+```
+
+An existing worker container makes the phone `busy`. An unreserved phone is
+`ready` when host ADB lists it as authorized on macOS or DLL finds its USB
+device node on Linux. Otherwise it is `offline`. The worker still verifies
+ADB and Android networking before claiming a task. If DLL cannot check the
+reservation or its status command fails, it returns `503`.
+
+The next manager change can use this snapshot to cap starts by ready capacity.
+DLL still reserves the device at launch time because its state can change
+between requests. Reuse the snapshot in future multi-host check-ins.
+
+Add Taskcluster quarantine support to `mmd` using the existing per-pool
+quarantine lookup. Match quarantined worker IDs to device serials and omit
+those phones from eligible capacity. If DLL can choose among several phones,
+send an eligible serial so it cannot select a quarantined one. DLL will also
+need to report local recovery failures with a quarantine reason.
+
 ### Proposed shared launcher endpoint
 
 One DLL listener per host serves all of that host's pools. `mmd` sends

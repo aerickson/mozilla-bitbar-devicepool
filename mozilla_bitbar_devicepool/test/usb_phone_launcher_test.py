@@ -2,6 +2,7 @@ import errno
 import json
 import runpy
 import stat
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -18,6 +19,70 @@ def launcher(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("MMD_DEVICE_SERIAL", raising=False)
     return main
+
+
+@pytest.fixture
+def device_request(launcher):
+    handler = launcher.__globals__["Launcher"]
+    request = object.__new__(handler)
+    request.path = "/v1/devices"
+    request.server = SimpleNamespace(server_port=28480)
+    request.headers = {"Host": "127.0.0.1:28480"}
+    request.respond = Mock()
+    request.serial = "USB123"
+    request.pool = "proj-autophone/gecko-t-self-hosted-test-1"
+    request.host_adb = True
+    request.usb_device = None
+    return request
+
+
+@pytest.mark.parametrize(
+    ("docker_output", "adb_output", "state"),
+    [
+        ("devicepool-usb-phone\n", None, "busy"),
+        ("", "List of devices attached\nUSB123\tdevice\n", "ready"),
+        ("", "List of devices attached\nUSB123\tunauthorized\nOTHER\tdevice\n", "offline"),
+    ],
+)
+def test_devices_report_container_and_mac_adb_state(device_request, monkeypatch, docker_output, adb_output, state):
+    results = [SimpleNamespace(stdout=docker_output)]
+    if adb_output is not None:
+        results.append(SimpleNamespace(stdout=adb_output))
+    run = Mock(side_effect=results)
+    monkeypatch.setattr(subprocess, "run", run)
+
+    device_request.do_GET()
+
+    device_request.respond.assert_called_once_with(
+        200, devices=[{"serial": "USB123", "pool": "proj-autophone/gecko-t-self-hosted-test-1", "state": state}]
+    )
+    assert run.call_args_list[0].args[0][:2] == ["docker", "ps"]
+    if adb_output is not None:
+        assert run.call_args_list[1].args[0] == ["adb", "devices"]
+    else:
+        assert run.call_count == 1
+
+
+@pytest.mark.parametrize(("present", "state"), [(True, "ready"), (False, "offline")])
+def test_devices_report_linux_usb_presence(device_request, launcher, monkeypatch, tmp_path, present, state):
+    device_request.host_adb = False
+    usb_node = tmp_path / "device-node"
+    if present:
+        usb_node.touch()
+    monkeypatch.setitem(launcher.__globals__, "find_usb_device", lambda serial: str(usb_node))
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=SimpleNamespace(stdout="")))
+
+    device_request.do_GET()
+
+    assert device_request.respond.call_args.kwargs["devices"][0]["state"] == state
+
+
+def test_devices_reports_unavailable_when_docker_cannot_be_checked(device_request, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", Mock(side_effect=subprocess.TimeoutExpired(["docker"], 5)))
+
+    device_request.do_GET()
+
+    device_request.respond.assert_called_once_with(503, error="Could not determine device state")
 
 
 def test_launch_mounts_private_config_generated_from_environment(launcher, monkeypatch):
@@ -50,6 +115,7 @@ def test_launch_mounts_private_config_generated_from_environment(launcher, monke
     class StubServer:
         def __init__(self, address, handler):
             assert address == ("127.0.0.1", 28480)
+            assert handler.keywords["pool"] == "proj-autophone/gecko-t-self-hosted-test-2"
             self.server_port = address[1]
             self.handler = handler
 

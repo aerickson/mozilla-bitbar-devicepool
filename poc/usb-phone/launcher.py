@@ -79,13 +79,18 @@ def run_host_command(command, timeout, *, check=False):
 
 
 class Launcher(BaseHTTPRequestHandler):
-    def __init__(self, *args, docker_command, usb_device, serial, host_adb, pool, recovery_directory):
+    timeout = 8
+
+    def __init__(
+        self, *args, docker_command, usb_device, serial, host_adb, pool, recovery_directory, reboot_after_task
+    ):
         self.docker_command = docker_command
         self.usb_device = usb_device
         self.serial = serial
         self.host_adb = host_adb
         self.pool = pool
         self.recovery_directory = recovery_directory
+        self.reboot_after_task = reboot_after_task
         super().__init__(*args)
 
     def respond(self, status, **data):
@@ -160,6 +165,26 @@ class Launcher(BaseHTTPRequestHandler):
             device["reason"] = "Android reboot recovery has not been verified"
         self.respond(HTTPStatus.OK, devices=[device])
 
+    def requested_reboot(self):
+        if self.headers.get("Transfer-Encoding"):
+            raise ValueError("Use Content-Length for the launch request")
+        length = int(self.headers.get("Content-Length", "0"))
+        if not 0 <= length <= 1024:
+            raise ValueError("Launch request body must be at most 1024 bytes")
+        if not length:
+            return self.reboot_after_task
+        if self.headers.get("Content-Type", "").partition(";")[0].strip().lower() != "application/json":
+            raise ValueError("Launch request body must be application/json")
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise ValueError("Incomplete launch request body")
+        launch_request = json.loads(body)
+        if not isinstance(launch_request, dict) or launch_request.keys() != {"post"}:
+            raise ValueError("Launch request must contain only the post field")
+        if launch_request["post"] not in ([], ["reboot"]):
+            raise ValueError("post must be [] or [reboot]")
+        return launch_request["post"] == ["reboot"]
+
     def do_POST(self):
         if self.path != "/start":
             self.respond(HTTPStatus.NOT_FOUND, error="Use POST /start")
@@ -167,8 +192,18 @@ class Launcher(BaseHTTPRequestHandler):
         if not self.is_local_request():
             self.respond(HTTPStatus.FORBIDDEN, error="Use the local command-line endpoint")
             return
-        if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
-            self.respond(HTTPStatus.BAD_REQUEST, error="The request takes no body")
+        try:
+            reboot = self.requested_reboot()
+        except ValueError as exc:
+            self.respond(HTTPStatus.BAD_REQUEST, error=str(exc))
+            return
+        except OSError:
+            self.respond(HTTPStatus.REQUEST_TIMEOUT, error="Could not read the launch request")
+            return
+        if reboot and (not self.host_adb or self.pool is None or self.recovery_directory is None):
+            self.respond(
+                HTTPStatus.UNPROCESSABLE_ENTITY, error="Post-job reboot requires Mac host ADB and a worker pool"
+            )
             return
         if self.recovery_state() is not None:
             self.respond(HTTPStatus.CONFLICT, error="The phone still has a reboot recovery reservation")
@@ -187,6 +222,11 @@ class Launcher(BaseHTTPRequestHandler):
             else:
                 device = self.usb_device or find_usb_device(self.serial)
                 options = ["--device", device, "--volume", "devicepool-usb-phone-adb:/root/.android"]
+            if reboot:
+                self.recovery_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                options.extend(
+                    ["--mount", f"type=bind,source={self.recovery_directory},target={WORKER_RECOVERY_TARGET}"]
+                )
             command = [*self.docker_command, *options, IMAGE]
             launch = run_host_command(command, timeout=20)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
@@ -250,14 +290,8 @@ def main(argv=None):
                     "devicepool-usb-phone-worker:/var/lib/devicepool-worker",
                 ]
             )
-        if args.reboot_after_task:
-            if config_path is None:
-                parser.error("--reboot-after-task requires a Generic Worker config or worker credentials")
-            try:
-                recovery_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            except OSError as exc:
-                parser.error(f"Could not open the reboot recovery directory: {exc}")
-            docker_command.extend(["--mount", f"type=bind,source={recovery_directory},target={WORKER_RECOVERY_TARGET}"])
+        if args.reboot_after_task and pool is None:
+            parser.error("--reboot-after-task requires a Generic Worker configuration with a worker pool")
         handler = partial(
             Launcher,
             docker_command=docker_command,
@@ -266,6 +300,7 @@ def main(argv=None):
             host_adb=args.host_adb,
             pool=pool,
             recovery_directory=recovery_directory,
+            reboot_after_task=args.reboot_after_task,
         )
         try:
             server = resources.enter_context(HTTPServer(("127.0.0.1", args.port), handler))

@@ -8,6 +8,8 @@ venv
 bitbar_env*
 lt_env*
 *env.sh
+!/bitbar_env.sh.example
+!/lt_env.sh.example
 hyperexecute*
 !**/hyperexecute.yaml.tmpl
 .coverage*

@@ -249,6 +249,13 @@ Treeherder result to the host's USB and container events.
 
 ### Reboot between jobs
 
+Track single-phone reboot recovery in Bead `mtd-zfa`. Start with a manual
+reboot of the idle Pixel between two canaries. Verify that `mmd` waits while
+DLL reports the phone unavailable, then compare boot IDs and verify USB
+networking in the second canary. Record the recovery time and any need to
+unlock the phone or approve ADB or VPN access before testing the same flow
+with the automatic post-job hook.
+
 After Generic Worker finishes reporting the task, the worker wrapper stops
 Gnirehtet and requests `adb reboot`. DLL keeps the slot reserved and returns
 `409` while the phone recovers. Before releasing it, confirm the same serial
@@ -274,6 +281,12 @@ configuration used by `lt_run_cmd`.
 [Mozilla v10 post-job hook](../mozilla_bitbar_devicepool/lambdatest/user_scripts/v10-disable-network-capture/hyperexecute.yaml.tmpl)
 
 ### Office device inventory and concurrency
+
+Bead `mtd-915` tracks two-phone scheduling and isolated reboot recovery after
+the single-phone test. Start with two phones in one pool on the same host.
+Queue three canaries and verify that two overlap on separate phones and the
+third waits for a free slot. Reboot one phone while the other is running and
+check that DLL withholds only the rebooting phone until it recovers.
 
 The office tower is intended to hold a diverse Android inventory for occasional
 tests. Track model, Android version, hardware serial, and physical USB slot.

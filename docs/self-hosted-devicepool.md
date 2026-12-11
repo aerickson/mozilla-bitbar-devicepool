@@ -251,6 +251,17 @@ Treeherder result to the host's USB and container events.
 
 ### Reboot between jobs
 
+The Taskcluster task or its harness owns the reboot policy. DLL owns the
+reservation and checks readiness before returning the phone to the pool. A
+task that continues after reboot must wait for ADB and Android boot and
+restore any phone networking it still needs. On Ubuntu, a reboot can change
+the USB node assigned to the running container. Verify mid-task reconnect
+on direct USB before relying on it.
+
+For a reboot initiated at task exit, validate that DLL holds the reservation
+through the disconnect and boot. The next worker starts its own relay and
+checks phone networking before claiming work.
+
 Bead `mtd-zfa` tracks single-phone reboot recovery. In the manual Mac test,
 the Pixel rebooted even though the `adb reboot` command timed out. DLL
 reported `recovering`, and the follow-up canary ran with a new boot ID and
@@ -259,8 +270,8 @@ survived the reboot.
 [Baseline task](https://firefox-ci-tc.services.mozilla.com/tasks/vHWtVxBjR2WYPdYHguq5Aw) ·
 [Post-reboot task](https://firefox-ci-tc.services.mozilla.com/tasks/9Xlmjrj7R7C0Tf9yfh-6Fg)
 
-On the Mac, start DLL with `--host-adb --reboot-after-task` to enable the
-post-job hook. After Generic Worker finishes reporting the task, the wrapper
+On the Mac, `--host-adb --reboot-after-task` enables the opt-in post-job hook
+for recovery testing. After Generic Worker finishes reporting the task, the wrapper
 stops Gnirehtet and requests `adb reboot`. DLL keeps the slot reserved and
 returns `409` while the phone recovers. Before releasing it, the wrapper
 checks that the same serial answers ADB, `sys.boot_completed` is `1`, and

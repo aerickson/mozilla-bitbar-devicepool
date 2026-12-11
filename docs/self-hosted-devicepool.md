@@ -131,6 +131,8 @@ need to report local recovery failures with a quarantine reason.
 
 ### Proposed shared launcher endpoint
 
+Bead `mtd-o6v` tracks implementation of this request.
+
 One DLL listener per host serves all of that host's pools. `mmd` sends
 `POST /start` with an `application/json` body.
 

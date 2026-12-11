@@ -99,9 +99,7 @@ def test_launch_url_override_keeps_default_post_policy(services):
 
     assert mmd.main(["--once", "--launch-url", LAUNCH_URL]) == 0
 
-    post.assert_called_once_with(
-        LAUNCH_URL, timeout=mmd.LAUNCH_TIMEOUT, allow_redirects=False, json={"post": ["reboot"]}
-    )
+    post.assert_called_once_with(LAUNCH_URL, timeout=mmd.LAUNCH_TIMEOUT, allow_redirects=False, json={"post": []})
 
 
 @pytest.mark.parametrize("policy", ["reboot", "null", "[reboot, reboot]", "[adb shell reboot]"])

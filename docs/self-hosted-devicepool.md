@@ -88,10 +88,10 @@ a distinct launcher URL.
 A positive pending count triggers a device-state check. When DLL reports a
 ready phone for the requested pool, `mmd` sends a loopback `POST /start`.
 If the pool has a `post` setting, the request carries that list as JSON.
-The checked-in Mac canary pool has `post: [reboot]`, which sends
-`{"post": ["reboot"]}` and runs the recovery hook after Generic Worker finishes
-a task. Use `post: []` for task-owned reboot or native Linux tests. DLL also
-accepts an empty body for manual launches.
+The checked-in canary pool uses `post: []`, so it leaves reboot timing to the
+task. For dedicated Mac fleet phones that pass unattended recovery, enable
+`post: [reboot]` to send `{"post": ["reboot"]}` and run the hook after Generic
+Worker finishes a task. DLL also accepts an empty body for manual launches.
 
 The HTTP `202` response contains the `container_id` once Docker starts the
 container. HTTP `409` means the phone is occupied, and `503` means the launch

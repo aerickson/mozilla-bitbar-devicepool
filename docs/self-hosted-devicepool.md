@@ -74,11 +74,12 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
 `mmd` is a Python console entry point beside `mbd` and `mld`. It reads
 [config/mmd.yml](../config/mmd.yml) by default. The checked-in config polls
 `proj-autophone/gecko-t-self-hosted-test-1` every 30 seconds and sends launch
-requests to the local DLL. Use `--dry-run` for a read-only queue check.
+requests to the local DLL. Use `--debug` (also `--dry-run`) to check the queue
+and DLL readiness without launching workers, even when the queue is empty.
 
 ```sh
 poetry run mmd
-poetry run mmd --dry-run
+poetry run mmd --debug
 ```
 
 The process beside Docker is the **device-lab launcher (DLL)**. In the current
@@ -209,7 +210,7 @@ signing key. The worker exits after one task or an idle timeout. Use trusted
 canary tasks because the Generic Worker insecure engine runs them as the same
 Unix user that can read the worker credentials.
 
-Verify the queue with `mmd --once --dry-run`, then run `mmd` to enable launches.
+Verify the queue and DLL readiness with `mmd --once --debug`, then run `mmd` to enable launches.
 Submit one canary task using [canary.sh](../poc/usb-phone/canary.sh) as the
 script passed to `create_tc_task.py --script-file`. It checks ADB and networking from the phone,
 logs the Android build and radio settings, and writes

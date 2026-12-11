@@ -1,7 +1,7 @@
 poll_interval_seconds: 30
 pools:
   proj-autophone/gecko-t-self-hosted-test-1:
-    # Run mmd --dry-run to monitor without launching.
+    # Run mmd --debug (or --dry-run) to check readiness without launching.
     launch_url: http://127.0.0.1:28480/start
     # Enable on dedicated fleet phones that can recover without a first unlock.
     # post: [reboot]

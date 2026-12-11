@@ -31,7 +31,7 @@ if [[ ! -f "$signing_key" ]]; then
     "${worker_user[@]}" generic-worker new-ed25519-keypair --file "$signing_key"
 fi
 
-"${relay[@]}" run "$ANDROID_SERIAL" &
+"${relay[@]}" run "$ANDROID_SERIAL" -p "$GNIREHTET_RELAY_PORT" &
 relay_pid=$!
 deadline=$((SECONDS + 90))
 while true; do

@@ -100,21 +100,22 @@ are part of the Ubuntu pilot.
 
 Create the dedicated Firefox CI pool and obtain standalone worker credentials
 scoped to the test pools and `device-lab` worker group. For a new setup, copy
-[mmd_env.sh.example](../mmd_env.sh.example) to a private `mmd_env.sh` and fill
-in the token from 1Password. From the repo root, build the image, source the
-env file, and start the launcher with the phone's USB serial.
+[mmd_env.sh.example](../mmd_env.sh.example) to a private `mmd_env.sh`. Fill in
+the token from 1Password and set `MMD_DEVICE_SERIAL` to the phone's USB serial
+from `adb devices -l`.
 
 ```sh
 docker build -t devicepool-usb-phone:poc poc/usb-phone
 . ./mmd_env.sh
-python3 poc/usb-phone/launcher.py --serial "$PHONE_SERIAL"
+python3 poc/usb-phone/launcher.py
 ```
 
-Add `--host-adb` for the Mac fallback. The launcher uses `device-lab` as the
-worker group, the serial as the worker ID, and `test-1` as the default
-pool. Use `--pool` to select another pool or `--worker-config` to supply a
-complete private JSON config. For the networking-only demo, start the launcher
-without the worker env vars or a worker config.
+Add `--host-adb` for the Mac fallback. Use `--serial` to override the configured
+phone. The launcher uses `device-lab` as the worker group, the serial as the
+worker ID, and `test-1` as the default pool. Use `--pool` to select another
+pool or `--worker-config` to supply a complete private JSON config. For the
+networking-only demo, start the launcher without the worker credential vars or
+a worker config.
 
 The launcher generates a private temporary JSON config, mounts it read-only,
 and removes it when the launcher exits. A Docker volume retains the worker

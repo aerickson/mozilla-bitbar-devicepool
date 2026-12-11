@@ -118,7 +118,7 @@ class Launcher(BaseHTTPRequestHandler):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--serial", required=True, help="Android USB serial")
+    parser.add_argument("--serial", default=os.getenv("MMD_DEVICE_SERIAL"), help="Override MMD_DEVICE_SERIAL")
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--usb-device", help="Override automatic USB node lookup on the Linux Docker host")
     transport.add_argument("--host-adb", action="store_true", help="Connect to macOS ADB through Docker Desktop")
@@ -127,6 +127,8 @@ def main(argv=None):
     worker.add_argument("--pool", help="Pool for env credentials (default: proj-autophone/gecko-t-self-hosted-test-1)")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
+    if not args.serial:
+        parser.error("Set MMD_DEVICE_SERIAL or pass --serial with the Android USB serial")
     if args.usb_device and not re.fullmatch(r"/dev/bus/usb/[0-9]{3}/[0-9]{3}", args.usb_device):
         parser.error("--usb-device must be a /dev/bus/usb/BBB/DDD node")
 

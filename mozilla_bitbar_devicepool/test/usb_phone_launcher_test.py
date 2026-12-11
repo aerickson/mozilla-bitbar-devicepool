@@ -15,12 +15,14 @@ def launcher(monkeypatch):
     main = runpy.run_path(str(LAUNCHER))["main"]
     for name in main.__globals__["WORKER_CREDENTIAL_ENV"]:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("MMD_DEVICE_SERIAL", raising=False)
     return main
 
 
 def test_launch_mounts_private_config_generated_from_environment(launcher, monkeypatch):
     monkeypatch.setenv("MMD_WORKER_CLIENT_ID", "fake-client")
     monkeypatch.setenv("MMD_WORKER_ACCESS_TOKEN", "fake-token")
+    monkeypatch.setenv("MMD_DEVICE_SERIAL", "USB123")
     config_paths = []
 
     def run_docker(command, *, env, **kwargs):
@@ -66,7 +68,7 @@ def test_launch_mounts_private_config_generated_from_environment(launcher, monke
     monkeypatch.setitem(launcher.__globals__, "HTTPServer", StubServer)
     monkeypatch.setattr(launcher.__globals__["subprocess"], "run", run_docker)
 
-    launcher(["--serial", "USB123", "--host-adb", "--pool", "proj-autophone/gecko-t-self-hosted-test-2"])
+    launcher(["--host-adb", "--pool", "proj-autophone/gecko-t-self-hosted-test-2"])
 
     assert len(config_paths) == 1
     assert not config_paths[0].exists()

@@ -258,9 +258,11 @@ restore any phone networking it still needs. On Ubuntu, a reboot can change
 the USB node assigned to the running container. Verify mid-task reconnect
 on direct USB before relying on it.
 
-For a reboot initiated at task exit, validate that DLL holds the reservation
-through the disconnect and boot. The next worker starts its own relay and
-checks phone networking before claiming work.
+Bead `mtd-q5f` tracks task-initiated reboots. Test a reboot during a task and
+verify that the same task can reconnect and finish. For a reboot initiated
+at task exit, validate that DLL holds the reservation through the disconnect
+and boot. The next worker starts its own relay and checks phone networking
+before claiming work.
 
 Bead `mtd-zfa` tracks single-phone reboot recovery. In the manual Mac test,
 the Pixel rebooted even though the `adb reboot` command timed out. DLL

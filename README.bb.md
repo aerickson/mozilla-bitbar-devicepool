@@ -15,16 +15,10 @@ variables and a yaml configuration file for Bitbar. See `config/config.yml`.
 
 ### Environment Variables
 
-```
-export TESTDROID_URL=https://mozilla.testdroid.com
-export TESTDROID_APIKEY=<testdroid apikey>
-export <taskcluster worker type>=<taskcluster access token for worker type>
-...
-```
-
-where `TESTDROID_URL` is the url of the Mozilla instance of the Bitbar
-cloud service and `TESTDROID_APIKEY` is the access token for the
-account under which tests will be executed.
+For a new setup, copy [bitbar_env.sh.example](bitbar_env.sh.example) to a
+private `bitbar_env.sh` and fill in the credentials. `TESTDROID_URL` points
+to the Mozilla BitBar instance, and `TESTDROID_APIKEY` is the access token
+for the account that runs tests.
 
 For each Taskcluster worker type defined for Bitbar tests, an
 environment variable whose name is constructed from the actual

@@ -21,6 +21,9 @@ mkdir -p out
     print_property "Security patch" ro.build.version.security_patch
     print_property "Build ID" ro.build.id
     print_property "CPU ABI" ro.product.cpu.abi
+    boot_id=$("${android[@]}" shell cat /proc/sys/kernel/random/boot_id)
+    test -n "$boot_id"
+    printf 'Boot ID: %s\n' "$boot_id"
 
     airplane_mode=$("${android[@]}" shell settings get global airplane_mode_on)
     wifi_enabled=$("${android[@]}" shell settings get global wifi_on)

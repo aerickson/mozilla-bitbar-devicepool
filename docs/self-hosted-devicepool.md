@@ -3,10 +3,10 @@
 **Status** — Working draft
 
 Build a devicepool manager in this repository, in the same role as `mbd` and
-`mld`, for Android phones attached to Linux hosts we operate. The manager starts
-Docker containers that run Generic Worker. The execution path uses our hosts,
-Docker, and Firefox CI Taskcluster and has no dependency on LambdaTest or Bitbar.
-Start with one host and keep the same division of responsibilities when we add more.
+`mld`, for Android phones attached to Linux hosts we operate. The manager asks
+the device-lab launcher (DLL) to start Docker containers that run Generic Worker.
+The execution path uses our hosts, Docker, and Firefox CI Taskcluster. Start with
+one host and keep the same division of responsibilities when we add more.
 
 The office pilot will use an Ubuntu host connected over Ethernet. The host
 shares that connection with the test phones over USB, with phone Wi-Fi off to
@@ -14,10 +14,10 @@ avoid adding radio load to the office network.
 
 ## Single-host status
 
-The Mac PoC exercised the launch, phone control, and USB networking together on
-real hardware. Taskcluster already provides the job lifecycle. The main Ubuntu
-validation is whether a worker can own the USB connection directly and release
-the phone in a state the next worker can use.
+The Mac PoC completed real Firefox CI tasks using a USB-connected Pixel 7,
+including three consecutive jobs on the same phone. The main Ubuntu validation
+is whether a worker can own the USB connection directly and recover the phone
+for the next job.
 
 These percentages are rough shares of the scope for an unattended Ubuntu host.
 They include existing capabilities and exclude multi-host dispatch. They reflect
@@ -25,10 +25,10 @@ engineering judgment rather than measured effort or Ubuntu completion.
 
 | Status | Estimated share | What we know and what remains |
 | --- | ---: | --- |
-| **Proven on a real phone** | **25%** | `POST /start` launched a Docker worker and returned `409` on a second start while the worker was running. Inside the container, the ADB client controlled a USB-connected Pixel 7 through the Mac's ADB server and started Gnirehtet. The phone reached a public HTTP site in airplane mode with Wi-Fi off. Other apps worked in a manual check. |
-| **Established in Firefox CI** | **30%** | Generic Worker already claims Taskcluster jobs and reports results, live logs, and artifacts. The existing Android bootstrap and worker-to-pool mapping give us the integration pattern. Run one canary task on Ubuntu to verify that the existing payload works with this worker image and phone setup. |
+| **Proven on a real phone** | **25%** | `mmd` drove three consecutive Firefox CI canaries on the same Pixel 7 over Mac USB ADB. DLL rejected overlapping starts, and each fresh container verified phone networking, ran one task, uploaded an artifact, and released the slot. The standalone networking demo also reached public HTTP with airplane mode on and Wi-Fi off. |
+| **Established in Firefox CI** | **30%** | Generic Worker claims Taskcluster jobs and reports results, live logs, and artifacts. The existing Android bootstrap and worker-to-pool mapping give us the integration pattern. The canary exercised this lifecycle. Verify the Ubuntu worker image against the existing test harness before running a production-style Raptor job. |
 | **Implemented, awaiting Ubuntu validation** | **15%** | The launcher has a direct USB mode that resolves the phone's current device node by serial and passes it through to the container. A fixture verified lookup after the node number changes. On Ubuntu, verify that the container's own ADB server reaches `device` state, that the phone can reach a public HTTPS endpoint with its radios off, and that unplugging and reconnecting the phone works on the next start. |
-| **Known work for an unattended host** | **20%** | Add readiness checks before the worker claims a task, phone cleanup after each task, reservation recovery after a launcher restart, and quarantine with a visible reason for phones that fail recovery. |
+| **Known work for an unattended host** | **20%** | Add reboot and cleanup after each task, hold the reservation until the phone recovers, recover reservations after a launcher restart, and quarantine phones that fail recovery with a visible reason. The worker already checks ADB and phone-side networking before claiming work. |
 | **Operational unknowns** | **10%** | Measure how reliably ADB and reverse tethering recover after a reboot. Run two phones at once to find out whether shared USB or host resources affect recovery or Raptor measurements. |
 
 Start with one phone on Ubuntu. Verify direct USB and public HTTPS, then run one
@@ -38,18 +38,21 @@ can wait until the single-host lifecycle works.
 
 ## Who dispatches what
 
-**The devicepool manager decides which phone to start.** It reads pending counts
-per Taskcluster worker pool, looks at ready phones assigned to that pool, and asks
-the host that owns a selected phone to start a worker.
+**The manager requests capacity for a pool.** `mmd` polls Taskcluster for pending
+counts. With the shared launcher endpoint, DLL can choose any ready phone in the
+pool. A targeted request, including a dispatch based on multi-host inventory,
+can name a specific phone.
 
-**The host controls access to the phone.** It reserves the phone, launches the
-container, and holds the reservation until the container is gone and the phone has
-passed cleanup and readiness checks.
+**DLL controls access to the phone.** It reserves the phone, starts the
+container, and holds the reservation through cleanup and recovery.
 
-**Generic Worker claims the actual task from Taskcluster.** The start request
-names a device and a worker pool. Taskcluster provides task priority, claim
-coordination, and retry handling. Generic Worker runs the existing payload and
-reports logs, artifacts, and results.
+**The worker wrapper prepares and recovers Android.** It starts ADB and
+Gnirehtet, verifies phone networking, and starts Generic Worker. The proposed
+post-job hook takes care of reboot after Generic Worker finishes.
+
+**Generic Worker claims the actual task from Taskcluster.** Taskcluster provides
+task priority, claim coordination, and retry handling. Generic Worker runs the
+payload and reports logs, artifacts, and results.
 
 ```text
 Taskcluster pending counts → Devicepool manager → Host launcher → Docker worker
@@ -62,7 +65,7 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
 | Reuse | Build for our hosts |
 | --- | --- |
 | [Taskcluster pending counts and quarantine lookup](../mozilla_bitbar_devicepool/taskcluster_client.py), plus the pool-to-device mapping and capacity policy in the [mld manager](../mozilla_bitbar_devicepool/test_run_manager_lt.py) as references. | A new entry point and a host inventory that supplies device readiness and current worker state. |
-| The production [`mozilla-bitbar-docker` image](https://github.com/mozilla-platform-ops/mozilla-bitbar-docker) for Android test dependencies, tool versions, and the task environment. | A pinned worker image that includes the PoC's USB networking and accepts device identity and scoped worker configuration at runtime. |
+| The production [`mozilla-bitbar-docker` image](https://github.com/mozilla-platform-ops/mozilla-bitbar-docker) for Android test dependencies, tool versions, the task environment, and the container entrypoint. | A pinned worker image that includes the PoC's USB networking and accepts device identity and scoped worker configuration at runtime. |
 | The [Ronin Puppet Ubuntu 24.04 hardware worker migration](https://github.com/mozilla-platform-ops/ronin_puppet/commit/5d5af3013bfdadcdd651d9a2fbc6cc7f07c8dc30) for direct Generic Worker v115+ startup and configuration. | A complete `generic-worker.config` for the canary pool, with a stable worker ID, one-task limit, short idle timeout, and credentials supplied at runtime. |
 | The existing Taskcluster task payload and test harness. | USB assignment, readiness checks, device recovery, and Docker lifecycle management. |
 
@@ -126,11 +129,17 @@ online, the container runs `generic-worker run --config …` as the unprivileged
 session on exit. Automatic reboot and holding the reservation through recovery
 are part of the Ubuntu pilot.
 
-Create the dedicated Firefox CI pool and obtain standalone worker credentials
-scoped to the test pools and `device-lab` worker group. For a new setup, copy
+The [Firefox CI worker client](https://github.com/mozilla-releng/fxci-config/pull/1468)
+is `project/autophone/gecko-t-self-hosted-test`. It can claim work from
+`proj-autophone/gecko-t-self-hosted-test-*` and use worker identities and
+live-log tunnels under `device-lab`. A single client can serve `test-1`,
+`test-2`, and `test-3`. A later hardware-specific pool needs its own claim grant.
+
+For a new setup, copy
 [mmd_env.sh.example](../mmd_env.sh.example) to a private `mmd_env.sh`. Fill in
 the token from 1Password and set `MMD_DEVICE_SERIAL` to the phone's USB serial
-from `adb devices -l`.
+from `adb devices -l`. `mmd` can read queue counts anonymously or use the
+existing Taskcluster credential lookup. The worker token goes to Generic Worker.
 
 ```sh
 docker build -t devicepool-usb-phone:poc poc/usb-phone
@@ -164,7 +173,15 @@ The arm64 image reached the claim endpoint on a local stub queue, exited on
 idle, and stopped the relay. With a simulated relay failure, it exited before
 starting Generic Worker. Three real Firefox CI canaries then passed
 back-to-back on one Pixel 7 via the Mac launcher. Each used a fresh container
-and uploaded its Android networking result.
+and uploaded its Android networking result. A follow-up ADB canary recorded
+Android 17, SDK 37, and the build and security patch levels.
+[First batch task](https://firefox-ci-tc.services.mozilla.com/tasks/fZgmIOtMR-6_hpY3UHALbg) ·
+[Last batch task](https://firefox-ci-tc.services.mozilla.com/tasks/XZnLt1kdSUS1Mx1DxU59Ww) ·
+[Device-info task](https://firefox-ci-tc.services.mozilla.com/tasks/8_xzGyMqTeCDu0LpwShE2Q)
+
+The first standalone canary claimed work from `test-1` even though the Worker
+Manager pool lookup had returned HTTP `404`. Confirm the pool definition and
+task routing for the Ubuntu pilot before rollout.
 
 ## First implementation on one host
 
@@ -193,9 +210,19 @@ Treeherder result to the host's USB and container events.
 
 ### Reboot between jobs
 
-The Ubuntu pilot will explicitly reboot phones between jobs. Cleanup also needs
-to clear the agreed test app data, profiles, and files. The next worker will
-restore USB networking and verify connectivity before claiming a task.
+After Generic Worker finishes reporting the task, the worker wrapper stops
+Gnirehtet and requests `adb reboot`. DLL keeps the slot reserved and returns
+`409` while the phone recovers. Before releasing it, confirm the same serial
+returns in ADB's `device` state, `sys.boot_completed` is `1`, and
+`/proc/sys/kernel/random/boot_id` has changed. On Ubuntu, resolve the USB node
+again after the device re-enumerates. A timeout leaves the phone quarantined
+with a recovery reason.
+
+Test the sequence with two ordinary canaries that report their boot IDs. The
+second canary should see a new boot ID and working phone networking. Both boot
+readiness values are readable over ADB on the Pixel 7. Cleanup also needs to
+clear the agreed test app data, profiles, and files. The next worker restores
+USB networking and verifies connectivity before claiming a task.
 
 On December 10, 2026, two separate raw HyperExecute `lt_run_cmd` jobs ran on the
 same LambdaTest `test-1` phone without our reboot hook. Both read
@@ -252,6 +279,9 @@ On Ubuntu, `adb reverse` carries traffic over USB to the Gnirehtet relay on
 container loopback. The relay opens outbound connections through Docker's
 normal networking and the host's wired uplink. The Mac demo uses an extra
 `socat` forward and published loopback port because the Mac runs the ADB server.
+On Ubuntu, all worker containers can reuse the same internal ports. One HTTP
+listener per host is enough for DLL. On the Mac, each simultaneously active
+worker would need a distinct published relay port.
 
 For the PoC, the image pins the Gnirehtet release and verifies its SHA-256.
 Before wider rollout, review the source, build the APK and relay from a pinned
@@ -300,10 +330,11 @@ ADB server and keeps the relay in the container with no published port.
 
 ### Direct USB proof of concept
 
-The phone plugs into the Mac via a USB data cable. ADB and the Gnirehtet relay
-run inside one Linux Docker container. The Linux Docker engine must see the
-phone as a USB device, and the worker container receives only that device node.
-The PoC tests the launch and networking paths independently of Taskcluster.
+In direct USB mode, ADB and the Gnirehtet relay run inside one Linux Docker
+container. The Linux Docker engine must see the phone as a USB device, and the
+worker container receives only that device node. Start by testing launch and
+networking independently of Taskcluster, then use the same mode for the Ubuntu
+canary.
 
 Docker Desktop can import a USB/IP device into its Linux VM. An exporter on
 macOS has to share the physical phone first. One candidate, `usbipd-mac`, has

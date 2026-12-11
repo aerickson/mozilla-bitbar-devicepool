@@ -28,10 +28,10 @@ def services(monkeypatch):
     return client, post
 
 
-def test_monitor_defaults_to_dry_run(services, caplog):
+def test_dry_run_skips_the_configured_launcher(services, caplog):
     client, post = services
     with caplog.at_level("INFO"):
-        assert mmd.main(["--once"]) == 0
+        assert mmd.main(["--once", "--dry-run"]) == 0
 
     client.get_pending_tasks.assert_called_once_with("proj-autophone", "gecko-t-self-hosted-test-1")
     mmd.requests.get.assert_not_called()
@@ -93,13 +93,17 @@ def test_pool_override_does_not_launch_a_different_pool(services, tmp_path):
     post.assert_not_called()
 
 
-def test_launch_url_override_keeps_default_post_policy(services):
+@pytest.mark.parametrize(
+    ("options", "launch_url"),
+    [([], "http://127.0.0.1:28480/start"), (["--launch-url", LAUNCH_URL], LAUNCH_URL)],
+)
+def test_default_pool_launches_with_configured_post_policy(services, options, launch_url):
     _, post = services
     post.return_value.status_code = 202
 
-    assert mmd.main(["--once", "--launch-url", LAUNCH_URL]) == 0
+    assert mmd.main(["--once", *options]) == 0
 
-    post.assert_called_once_with(LAUNCH_URL, timeout=mmd.LAUNCH_TIMEOUT, allow_redirects=False, json={"post": []})
+    post.assert_called_once_with(launch_url, timeout=mmd.LAUNCH_TIMEOUT, allow_redirects=False, json={"post": []})
 
 
 @pytest.mark.parametrize("policy", ["reboot", "null", "[reboot, reboot]", "[adb shell reboot]"])

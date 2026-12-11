@@ -99,27 +99,28 @@ session on exit. Automatic reboot and holding the reservation through recovery
 are part of the Ubuntu pilot.
 
 Create the dedicated Firefox CI pool and obtain standalone worker credentials
-scoped to that pool and worker identity. From the repo root, build the image
-and install a private copy of the sample config.
+scoped to the test pools and `device-lab` worker group. For a new setup, copy
+[mmd_env.sh.example](../mmd_env.sh.example) to a private `mmd_env.sh` and fill
+in the token from 1Password. From the repo root, build the image, source the
+env file, and start the launcher with the phone's USB serial.
 
 ```sh
 docker build -t devicepool-usb-phone:poc poc/usb-phone
-install -m 600 poc/usb-phone/generic-worker.config.example.json "$HOME/mmd-canary.config"
+. ./mmd_env.sh
+python3 poc/usb-phone/launcher.py --serial "$PHONE_SERIAL"
 ```
 
-Set `clientId`, `accessToken`, and a stable `workerId` in that copy. Run the
-launcher with the phone's serial. Add `--host-adb` when using the Mac fallback.
+Add `--host-adb` for the Mac fallback. The launcher uses `device-lab` as the
+worker group, the serial as the worker ID, and `test-1` as the default
+pool. Use `--pool` to select another pool or `--worker-config` to supply a
+complete private JSON config. For the networking-only demo, start the launcher
+without the worker env vars or a worker config.
 
-```sh
-python3 poc/usb-phone/launcher.py --serial "$PHONE_SERIAL" --worker-config "$HOME/mmd-canary.config"
-```
-
-The launcher mounts the config read-only at runtime, and the container creates
-a private copy for Generic Worker. A Docker volume retains the worker signing
-key. The worker exits after one task or an idle timeout. Use trusted canary
-tasks because the Generic Worker insecure engine runs them as the same Unix
-user that can read the worker credentials. Omit `--worker-config` to run the
-networking-only demo.
+The launcher generates a private temporary JSON config, mounts it read-only,
+and removes it when the launcher exits. A Docker volume retains the worker
+signing key. The worker exits after one task or an idle timeout. Use trusted
+canary tasks because the Generic Worker insecure engine runs them as the same
+Unix user that can read the worker credentials.
 
 Verify the read-only `mmd` poll, then set `launch_url` to
 `http://127.0.0.1:8080/start` for the canary pool and restart `mmd`. Submit one
@@ -130,8 +131,8 @@ mobile data off while verifying USB networking.
 The arm64 image reached the claim endpoint on a local stub queue, exited on
 idle, and stopped the relay. With a simulated relay failure, it exited before
 starting Generic Worker. The proposed Firefox CI worker pool returned HTTP 404
-when checked on December 10, 2026. The first real canary still needs the pool,
-worker credentials, and an attached phone.
+when checked on December 10, 2026. The first real canary requires the pool and
+an attached phone.
 
 ## First implementation on one host
 

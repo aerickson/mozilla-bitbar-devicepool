@@ -3,5 +3,6 @@ pools:
   proj-autophone/gecko-t-self-hosted-test-1:
     # Set this to http://127.0.0.1:28480/start to enable worker launches.
     launch_url: null
-    # The Mac launcher runs this after Generic Worker finishes a task.
-    post: [reboot]
+    # Enable on dedicated fleet phones that can recover without a first unlock.
+    # post: [reboot]
+    post: []

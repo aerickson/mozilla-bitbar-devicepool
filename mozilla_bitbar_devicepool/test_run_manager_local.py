@@ -9,7 +9,7 @@ import logging
 import time
 from http import HTTPStatus
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 import yaml
@@ -20,6 +20,7 @@ from mozilla_bitbar_devicepool.taskcluster_client import TaskclusterClient
 DEFAULT_POOL = "proj-autophone/gecko-t-self-hosted-test-1"
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "mmd.yml"
 DEFAULT_INTERVAL = 30
+DEVICE_STATUS_TIMEOUT = 18
 LAUNCH_TIMEOUT = 25
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,28 @@ def validate_pools(pools):
         launch_urls.add(launch_url)
 
 
+def launcher_has_ready_device(pool, launch_url):
+    launcher = urlsplit(launch_url)
+    status_url = urlunsplit((launcher.scheme, launcher.netloc, "/v1/devices", "", ""))
+    response = requests.get(status_url, timeout=DEVICE_STATUS_TIMEOUT, allow_redirects=False)
+    if response.status_code != HTTPStatus.OK:
+        raise ValueError(f"launcher returned HTTP {response.status_code}")
+
+    payload = response.json()
+    devices = payload.get("devices") if isinstance(payload, dict) else None
+    if not isinstance(devices, list) or any(
+        not isinstance(device, dict)
+        or not isinstance(device.get("serial"), str)
+        or not device["serial"]
+        or "pool" not in device
+        or not isinstance(device["pool"], (str, type(None)))
+        or not isinstance(device.get("state"), str)
+        for device in devices
+    ):
+        raise ValueError("launcher returned an invalid device inventory")
+    return any(device["pool"] == pool and device["state"] == "ready" for device in devices)
+
+
 def poll_once(client, pool, launch_url):
     """Check the pool and report whether this polling cycle succeeded."""
     provisioner, worker_type = pool.split("/")
@@ -78,6 +101,15 @@ def poll_once(client, pool, launch_url):
         return True
     if launch_url is None:
         logger.info("%s: %d pending tasks; would request a worker launch", pool, pending)
+        return True
+
+    try:
+        ready = launcher_has_ready_device(pool, launch_url)
+    except (requests.RequestException, ValueError) as exc:
+        logger.error("%s: device state check failed: %s", pool, exc)
+        return False
+    if not ready:
+        logger.info("%s: %d pending tasks; no ready phones, waiting", pool, pending)
         return True
 
     try:

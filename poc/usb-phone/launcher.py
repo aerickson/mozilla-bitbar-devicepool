@@ -97,16 +97,23 @@ class Launcher(BaseHTTPRequestHandler):
     def is_local_request(self):
         return not self.headers.get("Origin") and self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
 
-    def device_is_connected(self):
+    def unreserved_device_state(self):
         if self.host_adb:
             result = run_host_command(["adb", "devices"], timeout=5, check=True)
-            return any(line.split()[:2] == [self.serial, "device"] for line in result.stdout.splitlines())
+            if not any(line.split()[:2] == [self.serial, "device"] for line in result.stdout.splitlines()):
+                return "offline"
+            boot = run_host_command(
+                ["adb", "-s", self.serial, "shell", "getprop", "sys.boot_completed"],
+                timeout=5,
+                check=True,
+            )
+            return "ready" if boot.stdout.strip() == "1" else "recovering"
 
         try:
             device = self.usb_device or find_usb_device(self.serial)
         except (OSError, ValueError):
-            return False
-        return Path(device).exists()
+            return "offline"
+        return "ready" if Path(device).exists() else "offline"
 
     def do_GET(self):
         if self.path != "/v1/devices":
@@ -122,10 +129,7 @@ class Launcher(BaseHTTPRequestHandler):
                 timeout=5,
                 check=True,
             )
-            if CONTAINER in containers.stdout.splitlines():
-                state = "busy"
-            else:
-                state = "ready" if self.device_is_connected() else "offline"
+            state = "busy" if CONTAINER in containers.stdout.splitlines() else self.unreserved_device_state()
         except (OSError, subprocess.SubprocessError):
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE, error="Could not determine device state")
             return

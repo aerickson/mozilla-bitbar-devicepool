@@ -85,11 +85,12 @@ PoC, one DLL instance serves one configured pool and phone. Set the pool's
 `null` to monitor the pool in read-only mode. Each active pool currently uses
 a distinct launcher URL.
 
-A positive pending count triggers a loopback `POST /start` with an empty body.
-The HTTP `202` response contains the `container_id` once Docker starts the
-container. HTTP `409` means the phone is occupied, and `503` means the launch
-failed. A queue lookup failure is logged and retried on the next poll. Generic
-Worker claims the actual task and reports its result to Taskcluster.
+A positive pending count triggers a device-state check. When DLL reports a
+ready phone for the requested pool, `mmd` sends a loopback `POST /start` with
+an empty body. The HTTP `202` response contains the `container_id` once Docker
+starts the container. HTTP `409` means the phone is occupied, and `503` means
+the launch failed. Generic Worker claims the actual task and reports its result
+to Taskcluster.
 
 ### Device state
 
@@ -108,15 +109,19 @@ configured serial and pool. A networking-only instance reports a null pool.
 }
 ```
 
-An existing worker container makes the phone `busy`. An unreserved phone is
-`ready` when host ADB lists it as authorized on macOS or DLL finds its USB
-device node on Linux. Otherwise it is `offline`. The worker still verifies
-ADB and Android networking before claiming a task. If DLL cannot check the
-reservation or its status command fails, it returns `503`.
+An existing worker container makes the phone `busy`. On macOS, host ADB must
+list the phone as authorized and Android must report `sys.boot_completed=1`
+before DLL returns `ready`. An authorized phone still booting is `recovering`.
+An absent or unauthorized phone is `offline`. On Linux the PoC checks for
+the USB device node. In both modes, the worker still verifies ADB and Android
+networking before claiming a task. If DLL cannot check the reservation or
+its status command fails, it returns `503`.
 
-The next manager change can use this snapshot to cap starts by ready capacity.
-DLL still reserves the device at launch time because its state can change
-between requests. Reuse the snapshot in future multi-host check-ins.
+`mmd` reads `/v1/devices` from the same host and port as the launch URL. It
+waits until the next poll when no phone in the pool is ready or the device
+state check fails. DLL still reserves the device at launch time because its
+state can change between requests. Reuse the snapshot in future multi-host
+check-ins.
 
 Add Taskcluster quarantine support to `mmd` using the existing per-pool
 quarantine lookup. Match quarantined worker IDs to device serials and omit
@@ -198,7 +203,8 @@ Verify the read-only `mmd` poll, then set `launch_url` to
 canary task using [canary.sh](../poc/usb-phone/canary.sh) as the script passed to
 `create_tc_task.py --script-file`. It checks ADB and networking from the phone,
 logs the Android build and radio settings, and writes
-`public/out/device-lab-canary.txt`. Trace the pending count, HTTP launch,
+`public/out/device-lab-canary.txt`, including the kernel boot ID for
+before-and-after reboot comparisons. Trace the pending count, HTTP launch,
 worker claim, and task result. Confirm the Android VPN prompt has been approved
 and keep Wi-Fi and mobile data off while verifying USB networking.
 

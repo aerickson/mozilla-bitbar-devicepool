@@ -37,17 +37,22 @@ def device_request(launcher):
 
 
 @pytest.mark.parametrize(
-    ("docker_output", "adb_output", "state"),
+    ("docker_output", "adb_output", "boot_completed", "state"),
     [
-        ("devicepool-usb-phone\n", None, "busy"),
-        ("", "List of devices attached\nUSB123\tdevice\n", "ready"),
-        ("", "List of devices attached\nUSB123\tunauthorized\nOTHER\tdevice\n", "offline"),
+        ("devicepool-usb-phone\n", None, None, "busy"),
+        ("", "List of devices attached\nUSB123\tdevice\n", "1\n", "ready"),
+        ("", "List of devices attached\nUSB123\tdevice\n", "", "recovering"),
+        ("", "List of devices attached\nUSB123\tunauthorized\nOTHER\tdevice\n", None, "offline"),
     ],
 )
-def test_devices_report_container_and_mac_adb_state(device_request, monkeypatch, docker_output, adb_output, state):
+def test_devices_report_container_and_mac_adb_state(
+    device_request, monkeypatch, docker_output, adb_output, boot_completed, state
+):
     results = [SimpleNamespace(stdout=docker_output)]
     if adb_output is not None:
         results.append(SimpleNamespace(stdout=adb_output))
+    if boot_completed is not None:
+        results.append(SimpleNamespace(stdout=boot_completed))
     run = Mock(side_effect=results)
     monkeypatch.setattr(subprocess, "run", run)
 
@@ -56,11 +61,14 @@ def test_devices_report_container_and_mac_adb_state(device_request, monkeypatch,
     device_request.respond.assert_called_once_with(
         200, devices=[{"serial": "USB123", "pool": "proj-autophone/gecko-t-self-hosted-test-1", "state": state}]
     )
-    assert run.call_args_list[0].args[0][:2] == ["docker", "ps"]
+    commands = [call.args[0] for call in run.call_args_list]
+    assert commands[0][:2] == ["docker", "ps"]
+    expected_adb = []
     if adb_output is not None:
-        assert run.call_args_list[1].args[0] == ["adb", "devices"]
-    else:
-        assert run.call_count == 1
+        expected_adb.append(["adb", "devices"])
+    if boot_completed is not None:
+        expected_adb.append(["adb", "-s", "USB123", "shell", "getprop", "sys.boot_completed"])
+    assert commands[1:] == expected_adb
 
 
 @pytest.mark.parametrize(("present", "state"), [(True, "ready"), (False, "offline")])

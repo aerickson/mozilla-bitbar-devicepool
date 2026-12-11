@@ -7,14 +7,23 @@ from taskcluster.exceptions import TaskclusterFailure
 from mozilla_bitbar_devicepool import test_run_manager_local as mmd
 
 LAUNCH_URL = "http://127.0.0.1:8080/start"
+STATUS_URL = "http://127.0.0.1:8080/v1/devices"
+
+
+def device(pool=mmd.DEFAULT_POOL, state="ready"):
+    return {"serial": "USB123", "pool": pool, "state": state}
 
 
 @pytest.fixture
 def services(monkeypatch):
     client = Mock()
     client.get_pending_tasks.return_value = 1
+    get = Mock()
+    get.return_value.status_code = 200
+    get.return_value.json.return_value = {"devices": [device()]}
     post = Mock()
     monkeypatch.setattr(mmd, "TaskclusterClient", lambda: client)
+    monkeypatch.setattr(mmd.requests, "get", get)
     monkeypatch.setattr(mmd.requests, "post", post)
     return client, post
 
@@ -25,6 +34,7 @@ def test_monitor_defaults_to_dry_run(services, caplog):
         assert mmd.main(["--once"]) == 0
 
     client.get_pending_tasks.assert_called_once_with("proj-autophone", "gecko-t-self-hosted-test-1")
+    mmd.requests.get.assert_not_called()
     post.assert_not_called()
     assert "would request a worker launch" in caplog.text
 
@@ -32,6 +42,10 @@ def test_monitor_defaults_to_dry_run(services, caplog):
 def test_default_config_routes_each_pool_to_its_launcher(services, monkeypatch, tmp_path):
     client, post = services
     client.get_pending_tasks.side_effect = [TaskclusterFailure("unavailable"), 2, 1]
+    mmd.requests.get.return_value.json.side_effect = [
+        {"devices": [device("example/test-2")]},
+        {"devices": [device("example/test-3")]},
+    ]
     post.return_value.status_code = 202
     config = tmp_path / "mmd.yml"
     config.write_text(
@@ -58,6 +72,10 @@ def test_default_config_routes_each_pool_to_its_launcher(services, monkeypatch, 
     assert [call.args[0] for call in post.call_args_list] == [
         "http://127.0.0.1:8082/start",
         "http://127.0.0.1:8083/start",
+    ]
+    assert [call.args[0] for call in mmd.requests.get.call_args_list] == [
+        "http://127.0.0.1:8082/v1/devices",
+        "http://127.0.0.1:8083/v1/devices",
     ]
     wait.assert_called_once_with(5)
 
@@ -95,6 +113,7 @@ def test_only_valid_pending_work_can_launch(services, pending):
     client.get_pending_tasks.return_value = pending
 
     assert mmd.main(["--once", "--launch-url", LAUNCH_URL]) == (0 if pending == 0 else 1)
+    mmd.requests.get.assert_not_called()
     post.assert_not_called()
 
 
@@ -109,11 +128,13 @@ def test_only_valid_pending_work_can_launch(services, pending):
 )
 def test_launch_result(services, caplog, status, expected_exit, message):
     client, post = services
+    mmd.requests.get.return_value.json.return_value = {"devices": [device("example/pilot")]}
     post.return_value.status_code = status
     with caplog.at_level("INFO"):
         assert mmd.main(["--once", "--pool", "example/pilot", "--launch-url", LAUNCH_URL]) == expected_exit
 
     client.get_pending_tasks.assert_called_once_with("example", "pilot")
+    mmd.requests.get.assert_called_once_with(STATUS_URL, timeout=mmd.DEVICE_STATUS_TIMEOUT, allow_redirects=False)
     post.assert_called_once_with(LAUNCH_URL, timeout=mmd.LAUNCH_TIMEOUT, allow_redirects=False)
     assert message in caplog.text
 
@@ -136,3 +157,48 @@ def test_unreachable_launcher_exits_nonzero(services, caplog):
 
     assert mmd.main(["--once", "--launch-url", LAUNCH_URL]) == 1
     assert "launcher request failed" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "devices",
+    [
+        [],
+        [device(state="busy")],
+        [device(state="offline")],
+        [device(state="recovering")],
+        [device(state="quarantined"), device(pool="example/another-pool")],
+        [device(pool=None)],
+    ],
+)
+def test_poll_backs_off_when_no_matching_phone_is_ready(services, caplog, devices):
+    _, post = services
+    mmd.requests.get.return_value.json.return_value = {"devices": devices}
+
+    assert mmd.main(["--once", "--launch-url", LAUNCH_URL]) == 0
+    post.assert_not_called()
+    assert "no ready phones, waiting" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("status", "payload"), [(404, {}), (503, {}), (200, {"devices": [{}]}), (200, {"devices": None})]
+)
+def test_device_state_failure_blocks_launch(services, caplog, status, payload):
+    _, post = services
+    mmd.requests.get.return_value.status_code = status
+    mmd.requests.get.return_value.json.return_value = payload
+
+    assert mmd.main(["--once", "--launch-url", LAUNCH_URL]) == 1
+    post.assert_not_called()
+    assert "device state check failed" in caplog.text
+
+
+def test_poll_retries_device_state_before_launching(services, monkeypatch):
+    _, post = services
+    response = mmd.requests.get.return_value
+    mmd.requests.get.side_effect = [requests.Timeout("status timed out"), response]
+    post.return_value.status_code = 202
+    monkeypatch.setattr(mmd.time, "sleep", Mock(side_effect=[None, KeyboardInterrupt]))
+
+    assert mmd.main(["--interval", "5", "--launch-url", LAUNCH_URL]) == 0
+    assert mmd.requests.get.call_count == 2
+    post.assert_called_once()

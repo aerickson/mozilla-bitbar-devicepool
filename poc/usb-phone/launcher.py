@@ -23,6 +23,12 @@ WORKER_CONFIG_TEMPLATE = Path(__file__).with_name("generic-worker.config.example
 WORKER_CREDENTIAL_ENV = ("MMD_WORKER_CLIENT_ID", "MMD_WORKER_ACCESS_TOKEN")
 
 
+def configured_pool(config):
+    provisioner = config.get("provisionerId")
+    worker_type = config.get("workerType")
+    return f"{provisioner}/{worker_type}" if provisioner and worker_type else None
+
+
 def prepare_worker_config(args, resources):
     if args.worker_config is not None:
         config_path = args.worker_config.expanduser().resolve(strict=True)
@@ -33,11 +39,11 @@ def prepare_worker_config(args, resources):
             raise ValueError("--worker-config must set numberOfTasksToRun to 1")
         if config.get("ed25519SigningKeyLocation") != WORKER_SIGNING_KEY:
             raise ValueError(f"--worker-config must set ed25519SigningKeyLocation to {WORKER_SIGNING_KEY}")
-        return config_path
+        return config_path, configured_pool(config)
 
     client_id, access_token = (os.environ.get(name) for name in WORKER_CREDENTIAL_ENV)
     if not (client_id or access_token or args.pool is not None):
-        return None
+        return None, None
     if not all(value and value.strip() for value in (client_id, access_token)):
         raise ValueError("Set both MMD_WORKER_CLIENT_ID and MMD_WORKER_ACCESS_TOKEN to start Generic Worker")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", args.serial):
@@ -53,7 +59,7 @@ def prepare_worker_config(args, resources):
     directory = resources.enter_context(tempfile.TemporaryDirectory(prefix="devicepool-worker-", dir="/tmp"))
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as worker_file:
         json.dump(config, worker_file)
-        return Path(worker_file.name).resolve()
+        return Path(worker_file.name).resolve(), configured_pool(config)
 
 
 def find_usb_device(serial, sysfs=Path("/sys/bus/usb/devices")):
@@ -66,12 +72,18 @@ def find_usb_device(serial, sysfs=Path("/sys/bus/usb/devices")):
     return f"/dev/bus/usb/{bus:03}/{number:03}"
 
 
+def run_host_command(command, timeout, *, check=False):
+    env = {key: value for key, value in os.environ.items() if key not in WORKER_CREDENTIAL_ENV}
+    return subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=check, env=env)
+
+
 class Launcher(BaseHTTPRequestHandler):
-    def __init__(self, *args, docker_command, usb_device, serial, host_adb):
+    def __init__(self, *args, docker_command, usb_device, serial, host_adb, pool):
         self.docker_command = docker_command
         self.usb_device = usb_device
         self.serial = serial
         self.host_adb = host_adb
+        self.pool = pool
         super().__init__(*args)
 
     def respond(self, status, **data):
@@ -82,11 +94,49 @@ class Launcher(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def is_local_request(self):
+        return not self.headers.get("Origin") and self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+
+    def device_is_connected(self):
+        if self.host_adb:
+            result = run_host_command(["adb", "devices"], timeout=5, check=True)
+            return any(line.split()[:2] == [self.serial, "device"] for line in result.stdout.splitlines())
+
+        try:
+            device = self.usb_device or find_usb_device(self.serial)
+        except (OSError, ValueError):
+            return False
+        return Path(device).exists()
+
+    def do_GET(self):
+        if self.path != "/v1/devices":
+            self.respond(HTTPStatus.NOT_FOUND, error="Use GET /v1/devices")
+            return
+        if not self.is_local_request():
+            self.respond(HTTPStatus.FORBIDDEN, error="Use the local command-line endpoint")
+            return
+
+        try:
+            containers = run_host_command(
+                ["docker", "ps", "--all", "--filter", f"name=^/{CONTAINER}$", "--format", "{{.Names}}"],
+                timeout=5,
+                check=True,
+            )
+            if CONTAINER in containers.stdout.splitlines():
+                state = "busy"
+            else:
+                state = "ready" if self.device_is_connected() else "offline"
+        except (OSError, subprocess.SubprocessError):
+            self.respond(HTTPStatus.SERVICE_UNAVAILABLE, error="Could not determine device state")
+            return
+
+        self.respond(HTTPStatus.OK, devices=[{"serial": self.serial, "pool": self.pool, "state": state}])
+
     def do_POST(self):
         if self.path != "/start":
             self.respond(HTTPStatus.NOT_FOUND, error="Use POST /start")
             return
-        if self.headers.get("Origin") or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+        if not self.is_local_request():
             self.respond(HTTPStatus.FORBIDDEN, error="Use the local command-line endpoint")
             return
         if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
@@ -107,8 +157,7 @@ class Launcher(BaseHTTPRequestHandler):
                 device = self.usb_device or find_usb_device(self.serial)
                 options = ["--device", device, "--volume", "devicepool-usb-phone-adb:/root/.android"]
             command = [*self.docker_command, *options, IMAGE]
-            docker_env = {key: value for key, value in os.environ.items() if key not in WORKER_CREDENTIAL_ENV}
-            launch = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False, env=docker_env)
+            launch = run_host_command(command, timeout=20)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE, error=str(exc))
             return
@@ -151,7 +200,7 @@ def main(argv=None):
     ]
     with ExitStack() as resources:
         try:
-            config_path = prepare_worker_config(args, resources)
+            config_path, pool = prepare_worker_config(args, resources)
         except (OSError, ValueError) as exc:
             parser.error(f"Could not prepare the worker config: {exc}")
         if config_path is not None:
@@ -169,6 +218,7 @@ def main(argv=None):
             usb_device=args.usb_device,
             serial=args.serial,
             host_adb=args.host_adb,
+            pool=pool,
         )
         try:
             server = resources.enter_context(HTTPServer(("127.0.0.1", args.port), handler))

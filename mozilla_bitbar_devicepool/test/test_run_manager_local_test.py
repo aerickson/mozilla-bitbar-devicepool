@@ -55,8 +55,10 @@ def test_default_config_routes_each_pool_to_its_launcher(services, monkeypatch, 
         "    launch_url: http://127.0.0.1:8081/start\n"
         "  example/test-2:\n"
         "    launch_url: http://127.0.0.1:8082/start\n"
+        "    post: [reboot]\n"
         "  example/test-3:\n"
-        "    launch_url: http://127.0.0.1:8083/start\n",
+        "    launch_url: http://127.0.0.1:8083/start\n"
+        "    post: []\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(mmd, "DEFAULT_CONFIG", config)
@@ -73,6 +75,7 @@ def test_default_config_routes_each_pool_to_its_launcher(services, monkeypatch, 
         "http://127.0.0.1:8082/start",
         "http://127.0.0.1:8083/start",
     ]
+    assert [call.kwargs["json"] for call in post.call_args_list] == [{"post": ["reboot"]}, {"post": []}]
     assert [call.args[0] for call in mmd.requests.get.call_args_list] == [
         "http://127.0.0.1:8082/v1/devices",
         "http://127.0.0.1:8083/v1/devices",
@@ -87,6 +90,32 @@ def test_pool_override_does_not_launch_a_different_pool(services, tmp_path):
 
     assert mmd.main(["--config", str(config), "--pool", "example/test-2", "--once"]) == 0
     client.get_pending_tasks.assert_called_once_with("example", "test-2")
+    post.assert_not_called()
+
+
+def test_launch_url_override_keeps_default_post_policy(services):
+    _, post = services
+    post.return_value.status_code = 202
+
+    assert mmd.main(["--once", "--launch-url", LAUNCH_URL]) == 0
+
+    post.assert_called_once_with(
+        LAUNCH_URL, timeout=mmd.LAUNCH_TIMEOUT, allow_redirects=False, json={"post": ["reboot"]}
+    )
+
+
+@pytest.mark.parametrize("policy", ["reboot", "null", "[reboot, reboot]", "[adb shell reboot]"])
+def test_invalid_post_policy_is_rejected(services, tmp_path, capsys, policy):
+    client, post = services
+    config = tmp_path / "mmd.yml"
+    config.write_text(f"pools:\n  example/pilot:\n    post: {policy}\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as error:
+        mmd.main(["--config", str(config), "--once"])
+
+    assert error.value.code == 2
+    assert "post must be [] or [reboot]" in capsys.readouterr().err
+    client.get_pending_tasks.assert_not_called()
     post.assert_not_called()
 
 

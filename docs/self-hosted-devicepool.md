@@ -86,11 +86,17 @@ PoC, one DLL instance serves one configured pool and phone. Set the pool's
 a distinct launcher URL.
 
 A positive pending count triggers a device-state check. When DLL reports a
-ready phone for the requested pool, `mmd` sends a loopback `POST /start` with
-an empty body. The HTTP `202` response contains the `container_id` once Docker
-starts the container. HTTP `409` means the phone is occupied, and `503` means
-the launch failed. Generic Worker claims the actual task and reports its result
-to Taskcluster.
+ready phone for the requested pool, `mmd` sends a loopback `POST /start`.
+If the pool has a `post` setting, the request carries that list as JSON.
+The checked-in Mac canary pool has `post: [reboot]`, which sends
+`{"post": ["reboot"]}` and runs the recovery hook after Generic Worker finishes
+a task. Use `post: []` for task-owned reboot or native Linux tests. DLL also
+accepts an empty body for manual launches.
+
+The HTTP `202` response contains the `container_id` once Docker starts the
+container. HTTP `409` means the phone is occupied, and `503` means the launch
+failed. Generic Worker claims the actual task and reports its result to
+Taskcluster.
 
 ### Device state
 
@@ -141,6 +147,7 @@ One DLL listener per host serves all of that host's pools. `mmd` sends
   "pool": "proj-autophone/gecko-t-self-hosted-test-1",
   "launch_id": "example-launch-001",
   "device_serial": "example-phone-serial",
+  "post": ["reboot"],
   "worker_credentials": {
     "client_id": "project/autophone/gecko-t-self-hosted-test",
     "access_token": "<worker-token>"
@@ -251,12 +258,13 @@ Treeherder result to the host's USB and container events.
 
 ### Reboot between jobs
 
-The Taskcluster task or its harness owns the reboot policy. DLL owns the
-reservation and checks readiness before returning the phone to the pool. A
-task that continues after reboot must wait for ADB and Android boot and
-restore any phone networking it still needs. On Ubuntu, a reboot can change
-the USB node assigned to the running container. Verify mid-task reconnect
-on direct USB before relying on it.
+The pool's `post` list selects any reboot DLL should perform after the task.
+Use an empty list when the Taskcluster task or harness owns reboot timing.
+DLL owns the reservation and checks readiness before returning the phone to
+the pool. A task that continues after reboot must wait for ADB and Android
+boot and restore any phone networking it still needs. On Ubuntu, a reboot
+can change the USB node assigned to the running container. Verify mid-task
+reconnect on direct USB before relying on it.
 
 Bead `mtd-q5f` tracks task-initiated reboots. Test a reboot during a task and
 verify that the same task can reconnect and finish. For a reboot initiated
@@ -284,10 +292,11 @@ survived the reboot.
 [Baseline task](https://firefox-ci-tc.services.mozilla.com/tasks/vHWtVxBjR2WYPdYHguq5Aw) ·
 [Post-reboot task](https://firefox-ci-tc.services.mozilla.com/tasks/9Xlmjrj7R7C0Tf9yfh-6Fg)
 
-On the Mac, `--host-adb --reboot-after-task` enables the opt-in post-job hook
-for recovery testing. After Generic Worker finishes reporting the task, the wrapper
-stops Gnirehtet and requests `adb reboot`. DLL keeps the slot reserved and
-returns `409` while the phone recovers. Before releasing it, the wrapper
+On the Mac, run DLL with `--host-adb` so it can perform the `reboot` action.
+For manual launches with an empty request body, the `--reboot-after-task`
+flag sets the equivalent policy. After Generic Worker finishes reporting the
+task, the wrapper stops Gnirehtet and requests `adb reboot`. DLL keeps the
+slot reserved and returns `409` while the phone recovers. Before releasing it, the wrapper
 checks that the same serial answers ADB, `sys.boot_completed` is `1`, the
 current Android user is unlocked, and `/proc/sys/kernel/random/boot_id` has
 changed. DLL reports interrupted or
@@ -311,10 +320,11 @@ same LambdaTest `test-1` phone without our reboot hook. Both read
 `/proc/sys/kernel/random/boot_id` and `/proc/uptime`. The boot ID stayed the same
 and uptime increased by 395.27 seconds, confirming that the phone did not reboot
 between those sessions. Our regular LambdaTest v10 job explicitly requests a
-reboot in its post-job hook. The probe covered the raw private-cloud job
-configuration used by `lt_run_cmd`.
+reboot in its HyperExecute `post` hook. The probe covered the raw private-cloud
+job configuration used by `lt_run_cmd`.
 [Raw diagnostic job](../mozilla_bitbar_devicepool/lambdatest/run_cmd.py) ·
-[Mozilla v10 post-job hook](../mozilla_bitbar_devicepool/lambdatest/user_scripts/v10-disable-network-capture/hyperexecute.yaml.tmpl)
+[Mozilla v10 post-job hook](../mozilla_bitbar_devicepool/lambdatest/user_scripts/v10-disable-network-capture/hyperexecute.yaml.tmpl) ·
+[HyperExecute YAML reference](https://www.testmuai.com/support/docs/deep-dive-into-hyperexecute-yaml/#post)
 
 ### Fleet phone setup checklist
 

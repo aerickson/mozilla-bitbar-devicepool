@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 def load_config(path):
-    """Read the manager's polling interval and pool-to-launcher mapping."""
+    """Read the manager's polling interval and pool launch settings."""
     with path.open(encoding="utf-8") as config_file:
         config = yaml.safe_load(config_file)
     if not isinstance(config, dict) or config.keys() - {"poll_interval_seconds", "pools"}:
@@ -36,20 +36,21 @@ def load_config(path):
     if not isinstance(pools, dict) or not pools:
         raise ValueError("pools must be a nonempty mapping")
 
-    launch_urls = {}
     for pool, settings in pools.items():
-        if not isinstance(settings, dict) or settings.keys() - {"launch_url"}:
-            raise ValueError(f"{pool}: expected a mapping with an optional launch_url")
-        launch_urls[pool] = settings.get("launch_url")
-    return config.get("poll_interval_seconds", DEFAULT_INTERVAL), launch_urls
+        if not isinstance(settings, dict) or settings.keys() - {"launch_url", "post"}:
+            raise ValueError(f"{pool}: expected a mapping with optional launch_url and post")
+        if "post" in settings and settings["post"] not in ([], ["reboot"]):
+            raise ValueError(f"{pool}: post must be [] or [reboot]")
+    return config.get("poll_interval_seconds", DEFAULT_INTERVAL), pools
 
 
 def validate_pools(pools):
     launch_urls = set()
-    for pool, launch_url in pools.items():
+    for pool, settings in pools.items():
         parts = pool.split("/") if isinstance(pool, str) else []
         if len(parts) != 2 or any(not part or any(char.isspace() for char in part) for part in parts):
             raise ValueError("pool IDs must be provisioner/worker-type pairs")
+        launch_url = settings.get("launch_url")
         if launch_url is None:
             continue
         if not isinstance(launch_url, str):
@@ -84,7 +85,7 @@ def launcher_has_ready_device(pool, launch_url):
     return any(device["pool"] == pool and device["state"] == "ready" for device in devices)
 
 
-def poll_once(client, pool, launch_url):
+def poll_once(client, pool, launch_url, post=None):
     """Check the pool and report whether this polling cycle succeeded."""
     provisioner, worker_type = pool.split("/")
     try:
@@ -113,7 +114,8 @@ def poll_once(client, pool, launch_url):
         return True
 
     try:
-        response = requests.post(launch_url, timeout=LAUNCH_TIMEOUT, allow_redirects=False)
+        request = {} if post is None else {"json": {"post": post}}
+        response = requests.post(launch_url, timeout=LAUNCH_TIMEOUT, allow_redirects=False, **request)
     except requests.RequestException as exc:
         logger.error("%s: launcher request failed: %s", pool, exc)
         return False
@@ -140,17 +142,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     config_path = args.config or DEFAULT_CONFIG
-    interval, pools = DEFAULT_INTERVAL, {DEFAULT_POOL: None}
+    interval, pools = DEFAULT_INTERVAL, {DEFAULT_POOL: {}}
     try:
         if args.config is not None or config_path.exists():
             interval, pools = load_config(config_path)
         validate_pools(pools)
         if args.pool is not None:
-            pools = {args.pool: pools.get(args.pool)}
+            pools = {args.pool: pools.get(args.pool, {})}
         if args.launch_url is not None:
             if len(pools) != 1:
                 raise ValueError("--launch-url requires a single pool; select one with --pool")
-            pools = dict.fromkeys(pools, args.launch_url)
+            pools = {pool: {**settings, "launch_url": args.launch_url} for pool, settings in pools.items()}
         validate_pools(pools)
         if args.interval is not None:
             interval = args.interval
@@ -164,8 +166,9 @@ def main(argv=None):
         client = TaskclusterClient()
         while True:
             success = True
-            for pool, launch_url in pools.items():
-                if not poll_once(client, pool, None if args.dry_run else launch_url):
+            for pool, settings in pools.items():
+                launch_url = None if args.dry_run else settings.get("launch_url")
+                if not poll_once(client, pool, launch_url, settings.get("post")):
                     success = False
             if args.once:
                 return 0 if success else 1

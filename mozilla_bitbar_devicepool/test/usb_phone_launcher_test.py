@@ -3,6 +3,7 @@ import json
 import runpy
 import stat
 import subprocess
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -34,7 +35,14 @@ def device_request(launcher):
     request.host_adb = True
     request.usb_device = None
     request.recovery_directory = None
+    request.reboot_after_task = False
     return request
+
+
+def set_launch_body(request, payload):
+    body = json.dumps(payload).encode()
+    request.headers.update({"Content-Type": "application/json", "Content-Length": str(len(body))})
+    request.rfile = BytesIO(body)
 
 
 @pytest.mark.parametrize(
@@ -130,6 +138,61 @@ def test_reboot_reservation_controls_device_state_and_blocks_launch(
     device_request.do_POST()
     device_request.respond.assert_called_once_with(409, error="The phone still has a reboot recovery reservation")
     run.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("manual_default", "policy", "mount_recovery"),
+    [
+        (False, None, False),
+        (True, None, True),
+        (False, ["reboot"], True),
+        (True, [], False),
+    ],
+)
+def test_start_applies_requested_post_policy(
+    device_request, monkeypatch, tmp_path, manual_default, policy, mount_recovery
+):
+    device_request.path = "/start"
+    device_request.docker_command = ["docker", "run"]
+    device_request.recovery_directory = tmp_path / "recovery"
+    device_request.reboot_after_task = manual_default
+    if policy is not None:
+        set_launch_body(device_request, {"post": policy})
+    run = Mock(return_value=SimpleNamespace(returncode=0, stdout="container"))
+    monkeypatch.setattr(subprocess, "run", run)
+
+    device_request.do_POST()
+
+    device_request.respond.assert_called_once_with(202, container_id="container")
+    command = run.call_args.args[0]
+    assert any("target=/run/devicepool-recovery" in item for item in command) is mount_recovery
+    assert device_request.recovery_directory.exists() is mount_recovery
+
+
+@pytest.mark.parametrize("payload", [{"post": "reboot"}, {"post": ["adb reboot"]}, {"serial": "USB123"}])
+def test_start_rejects_invalid_post_requests(device_request, monkeypatch, payload):
+    device_request.path = "/start"
+    set_launch_body(device_request, payload)
+    run = Mock()
+    monkeypatch.setattr(subprocess, "run", run)
+
+    device_request.do_POST()
+
+    assert device_request.respond.call_args.args == (400,)
+    run.assert_not_called()
+
+
+def test_start_rejects_post_reboot_on_direct_usb(device_request, monkeypatch):
+    device_request.path = "/start"
+    device_request.host_adb = False
+    set_launch_body(device_request, {"post": ["reboot"]})
+    run = Mock()
+    monkeypatch.setattr(subprocess, "run", run)
+
+    device_request.do_POST()
+
+    device_request.respond.assert_called_once_with(422, error="Post-job reboot requires Mac host ADB and a worker pool")
+    run.assert_not_called()
 
 
 def test_launch_mounts_private_config_generated_from_environment(launcher, monkeypatch):

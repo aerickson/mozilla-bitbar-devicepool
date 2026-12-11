@@ -125,15 +125,18 @@ Unix user that can read the worker credentials.
 
 Verify the read-only `mmd` poll, then set `launch_url` to
 `http://127.0.0.1:28480/start` for the canary pool and restart `mmd`. Submit one
-canary task and trace the pending count, HTTP launch, worker claim, and reported
-result. Confirm the Android VPN prompt has been approved and keep Wi-Fi and
-mobile data off while verifying USB networking.
+canary task using [canary.sh](../poc/usb-phone/canary.sh) as the script passed to
+`create_tc_task.py --script-file`. It checks ADB and networking from the phone,
+logs the Android build and radio settings, and writes
+`public/out/device-lab-canary.txt`. Trace the pending count, HTTP launch,
+worker claim, and task result. Confirm the Android VPN prompt has been approved
+and keep Wi-Fi and mobile data off while verifying USB networking.
 
 The arm64 image reached the claim endpoint on a local stub queue, exited on
 idle, and stopped the relay. With a simulated relay failure, it exited before
-starting Generic Worker. The proposed Firefox CI worker pool returned HTTP 404
-when checked on December 10, 2026. The first real canary requires the pool and
-an attached phone.
+starting Generic Worker. Three real Firefox CI canaries then passed
+back-to-back on one Pixel 7 via the Mac launcher. Each used a fresh container
+and uploaded its Android networking result.
 
 ## First implementation on one host
 

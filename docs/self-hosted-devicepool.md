@@ -166,8 +166,8 @@ container starts ADB and Gnirehtet, then waits for Android to receive the
 expected HTTP response from Firefox's connectivity endpoint. Once Android is
 online, the container runs `generic-worker run --config …` as the unprivileged
 `worker` user. Gnirehtet stays up for the task. The container stops the VPN
-session on exit. Automatic reboot and holding the reservation through recovery
-are part of the Ubuntu pilot.
+session on exit. The Mac PoC can also reboot and recover the phone after a task
+with `--reboot-after-task`. Direct USB recovery on Ubuntu still needs validation.
 
 The [Firefox CI worker client](https://github.com/mozilla-releng/fxci-config/pull/1468)
 is `project/autophone/gecko-t-self-hosted-test`. It can claim work from
@@ -251,26 +251,34 @@ Treeherder result to the host's USB and container events.
 
 ### Reboot between jobs
 
-Track single-phone reboot recovery in Bead `mtd-zfa`. Start with a manual
-reboot of the idle Pixel between two canaries. Verify that `mmd` waits while
-DLL reports the phone unavailable, then compare boot IDs and verify USB
-networking in the second canary. Record the recovery time and any need to
-unlock the phone or approve ADB or VPN access before testing the same flow
-with the automatic post-job hook.
+Bead `mtd-zfa` tracks single-phone reboot recovery. In the manual Mac test,
+the Pixel rebooted even though the `adb reboot` command timed out. DLL
+reported `recovering`, and the follow-up canary ran with a new boot ID and
+working USB networking. The existing ADB authorization and VPN consent
+survived the reboot.
+[Baseline task](https://firefox-ci-tc.services.mozilla.com/tasks/vHWtVxBjR2WYPdYHguq5Aw) ·
+[Post-reboot task](https://firefox-ci-tc.services.mozilla.com/tasks/9Xlmjrj7R7C0Tf9yfh-6Fg)
 
-After Generic Worker finishes reporting the task, the worker wrapper stops
-Gnirehtet and requests `adb reboot`. DLL keeps the slot reserved and returns
-`409` while the phone recovers. Before releasing it, confirm the same serial
-returns in ADB's `device` state, `sys.boot_completed` is `1`, and
-`/proc/sys/kernel/random/boot_id` has changed. On Ubuntu, resolve the USB node
-again after the device re-enumerates. A timeout leaves the phone quarantined
-with a recovery reason.
+On the Mac, start DLL with `--host-adb --reboot-after-task` to enable the
+post-job hook. After Generic Worker finishes reporting the task, the wrapper
+stops Gnirehtet and requests `adb reboot`. DLL keeps the slot reserved and
+returns `409` while the phone recovers. Before releasing it, the wrapper
+checks that the same serial answers ADB, `sys.boot_completed` is `1`, and
+`/proc/sys/kernel/random/boot_id` has changed. DLL reports interrupted or
+timed-out recoveries as quarantined, backed by state under
+`~/.local/state/device-lab/recovery/<serial>`. The Ubuntu implementation
+will also need to resolve the USB node again after the device re-enumerates.
 
-Test the sequence with two ordinary canaries that report their boot IDs. The
-second canary should see a new boot ID and working phone networking. Both boot
-readiness values are readable over ADB on the Pixel 7. Cleanup also needs to
-clear the agreed test app data, profiles, and files. The next worker restores
-USB networking and verifies connectivity before claiming a task.
+In the automatic Mac test, two canaries ran on different boot IDs and both
+verified phone networking. `mmd` held the second task while DLL reported
+`recovering`. The phone also rebooted again after the second job and returned
+to `ready` about 20 seconds after DLL first reported recovery.
+[First automatic-reboot task](https://firefox-ci-tc.services.mozilla.com/tasks/pPfS-aPUTLuKrh9uijjKcQ) ·
+[Second automatic-reboot task](https://firefox-ci-tc.services.mozilla.com/tasks/Boi67B2ORoefZ26SkB4wew)
+
+Cleanup also needs to clear the agreed test app data, profiles, and files.
+The next worker restores USB networking and verifies connectivity before
+claiming a task.
 
 On December 10, 2026, two separate raw HyperExecute `lt_run_cmd` jobs ran on the
 same LambdaTest `test-1` phone without our reboot hook. Both read
@@ -383,6 +391,11 @@ ADB server and keeps the relay in the container with no published port.
 [Docker Desktop host networking](https://docs.docker.com/desktop/features/networking/networking-how-tos/)
 
 ### Direct USB proof of concept
+
+Bead `mtd-s7v` tracks direct USB and reverse-tethering validation on Ubuntu,
+including ADB forwarding and recovery when the phone re-enumerates. If
+container-owned ADB cannot support those operations, evaluate a host ADB
+service that exposes only the assigned phone.
 
 In direct USB mode, ADB and the Gnirehtet relay run inside one Linux Docker
 container. The Linux Docker engine must see the phone as a USB device, and the
@@ -538,17 +551,30 @@ if host certificate provisioning and rotation are already available.
   host. Use the results to set host concurrency and decide whether to adjust USB
   topology or CPU allocation before expanding the pool.
 
-## Open decisions
+## TODOs
 
-- Which phone model and Taskcluster worker pool should we use for the pilot?
-- Does direct USB passthrough cover the harness's ADB forwarding and reboot
-  behavior? If it falls short, evaluate a host-managed ADB service that exposes
-  only the assigned phone and verify forwarding and reverse forwarding again.
-- What phone state must we restore between runs, and when do we reboot versus
-  quarantine? Decide which failures should recover automatically and which need
-  an operator.
-- How should we provision worker credentials and separate pools by hardware,
-  capabilities, and task trust level? Resolve this before expanding beyond the
-  canary workload.
-- What launch latency and host overhead would justify keeping an idle worker
-  ready? Measure queue-to-claim time and idle cost during the pilot.
+These follow-ups are tracked here until they need their own beads.
+
+- **Set up the Ubuntu office pilot.** Choose the first phone models and
+  inventory their serials and USB slots. Verify Firefox CI pool definitions,
+  task routing, and worker grants. Decide how to separate pools by hardware,
+  capabilities, and task trust level.
+- **Add Taskcluster quarantine to `mmd`.** Match quarantined workers to
+  phone serials, exclude them from eligible capacity, and surface recovery
+  failures from DLL.
+- **Define cleanup between jobs.** Decide which app data, profiles, and files
+  to clear and which recovery failures need an operator.
+- **Recover reservations after restart.** Reconcile Docker labels and saved
+  launch state so a restart preserves reservations for running and recovering
+  phones.
+- **Validate the Firefox Android harness on Ubuntu.** Compare its bootstrap
+  with the production worker and verify archive extraction and baseline-profile
+  generation before running a standalone Raptor job.
+- **Measure host capacity and launch overhead.** Compare one- and two-phone
+  Raptor runs, measure USB transfer time, and record queue-to-claim latency
+  and idle-worker cost before raising concurrency or keeping workers warm.
+- **Audit and package Gnirehtet.** Review pinned source, reproduce the relay
+  and APK builds, and sign the APK with a key we control before wider rollout.
+- **Add multi-host dispatch.** Implement outbound DLL check-ins, verified
+  HTTPS, per-host tokens, and retry handling once the single-host lifecycle
+  works.

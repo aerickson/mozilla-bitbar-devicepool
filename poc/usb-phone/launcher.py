@@ -18,6 +18,7 @@ IMAGE = "devicepool-usb-phone:poc"
 LAUNCH_PORT = 28480
 MAC_RELAY_PORT = 28481
 WORKER_CONFIG_TARGET = "/run/devicepool-input/generic-worker.config"
+WORKER_RECOVERY_TARGET = "/run/devicepool-recovery"
 WORKER_SIGNING_KEY = "/var/lib/devicepool-worker/ed25519.key"
 WORKER_CONFIG_TEMPLATE = Path(__file__).with_name("generic-worker.config.example.json")
 WORKER_CREDENTIAL_ENV = ("MMD_WORKER_CLIENT_ID", "MMD_WORKER_ACCESS_TOKEN")
@@ -78,12 +79,13 @@ def run_host_command(command, timeout, *, check=False):
 
 
 class Launcher(BaseHTTPRequestHandler):
-    def __init__(self, *args, docker_command, usb_device, serial, host_adb, pool):
+    def __init__(self, *args, docker_command, usb_device, serial, host_adb, pool, recovery_directory):
         self.docker_command = docker_command
         self.usb_device = usb_device
         self.serial = serial
         self.host_adb = host_adb
         self.pool = pool
+        self.recovery_directory = recovery_directory
         super().__init__(*args)
 
     def respond(self, status, **data):
@@ -115,6 +117,14 @@ class Launcher(BaseHTTPRequestHandler):
             return "offline"
         return "ready" if Path(device).exists() else "offline"
 
+    def recovery_state(self):
+        if self.recovery_directory is not None:
+            if (self.recovery_directory / "quarantined").exists():
+                return "quarantined"
+            if (self.recovery_directory / "reboot-pending").exists():
+                return "recovering"
+        return None
+
     def do_GET(self):
         if self.path != "/v1/devices":
             self.respond(HTTPStatus.NOT_FOUND, error="Use GET /v1/devices")
@@ -129,12 +139,20 @@ class Launcher(BaseHTTPRequestHandler):
                 timeout=5,
                 check=True,
             )
-            state = "busy" if CONTAINER in containers.stdout.splitlines() else self.unreserved_device_state()
+            reserved = CONTAINER in containers.stdout.splitlines()
+            state = self.recovery_state()
+            if state == "recovering" and not reserved:
+                state = "quarantined"
+            if state is None:
+                state = "busy" if reserved else self.unreserved_device_state()
         except (OSError, subprocess.SubprocessError):
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE, error="Could not determine device state")
             return
 
-        self.respond(HTTPStatus.OK, devices=[{"serial": self.serial, "pool": self.pool, "state": state}])
+        device = {"serial": self.serial, "pool": self.pool, "state": state}
+        if state == "quarantined":
+            device["reason"] = "Android reboot recovery has not been verified"
+        self.respond(HTTPStatus.OK, devices=[device])
 
     def do_POST(self):
         if self.path != "/start":
@@ -145,6 +163,9 @@ class Launcher(BaseHTTPRequestHandler):
             return
         if self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding"):
             self.respond(HTTPStatus.BAD_REQUEST, error="The request takes no body")
+            return
+        if self.recovery_state() is not None:
+            self.respond(HTTPStatus.CONFLICT, error="The phone still has a reboot recovery reservation")
             return
 
         try:
@@ -183,12 +204,19 @@ def main(argv=None):
     worker = parser.add_mutually_exclusive_group()
     worker.add_argument("--worker-config", type=Path, help="Mount a standalone Generic Worker JSON config at runtime")
     worker.add_argument("--pool", help="Pool for env credentials (default: proj-autophone/gecko-t-self-hosted-test-1)")
+    parser.add_argument(
+        "--reboot-after-task", action="store_true", help="Reboot and recover the phone after each task (Mac host ADB)"
+    )
     parser.add_argument("--port", type=int, default=LAUNCH_PORT, help=f"Launcher HTTP port (default: {LAUNCH_PORT})")
     args = parser.parse_args(argv)
     if not args.serial:
         parser.error("Set MMD_DEVICE_SERIAL or pass --serial with the Android USB serial")
     if args.usb_device and not re.fullmatch(r"/dev/bus/usb/[0-9]{3}/[0-9]{3}", args.usb_device):
         parser.error("--usb-device must be a /dev/bus/usb/BBB/DDD node")
+    safe_serial = re.fullmatch(r"[A-Za-z0-9_-]+", args.serial)
+    if args.reboot_after_task and not (args.host_adb and safe_serial):
+        parser.error("--reboot-after-task requires --host-adb and an Android serial suitable for a worker ID")
+    recovery_directory = Path.home() / ".local/state/device-lab/recovery" / args.serial if safe_serial else None
 
     docker_command = [
         "docker",
@@ -216,6 +244,14 @@ def main(argv=None):
                     "devicepool-usb-phone-worker:/var/lib/devicepool-worker",
                 ]
             )
+        if args.reboot_after_task:
+            if config_path is None:
+                parser.error("--reboot-after-task requires a Generic Worker config or worker credentials")
+            try:
+                recovery_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            except OSError as exc:
+                parser.error(f"Could not open the reboot recovery directory: {exc}")
+            docker_command.extend(["--mount", f"type=bind,source={recovery_directory},target={WORKER_RECOVERY_TARGET}"])
         handler = partial(
             Launcher,
             docker_command=docker_command,
@@ -223,6 +259,7 @@ def main(argv=None):
             serial=args.serial,
             host_adb=args.host_adb,
             pool=pool,
+            recovery_directory=recovery_directory,
         )
         try:
             server = resources.enter_context(HTTPServer(("127.0.0.1", args.port), handler))

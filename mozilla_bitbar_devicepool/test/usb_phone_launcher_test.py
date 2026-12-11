@@ -33,6 +33,7 @@ def device_request(launcher):
     request.pool = "proj-autophone/gecko-t-self-hosted-test-1"
     request.host_adb = True
     request.usb_device = None
+    request.recovery_directory = None
     return request
 
 
@@ -91,6 +92,35 @@ def test_devices_reports_unavailable_when_docker_cannot_be_checked(device_reques
     device_request.do_GET()
 
     device_request.respond.assert_called_once_with(503, error="Could not determine device state")
+
+
+@pytest.mark.parametrize(
+    ("marker", "container", "state"),
+    [
+        ("reboot-pending", "devicepool-usb-phone\n", "recovering"),
+        ("reboot-pending", "", "quarantined"),
+        ("quarantined", "", "quarantined"),
+    ],
+)
+def test_reboot_reservation_controls_device_state_and_blocks_launch(
+    device_request, monkeypatch, tmp_path, marker, container, state
+):
+    device_request.recovery_directory = tmp_path
+    (tmp_path / marker).touch()
+    run = Mock(return_value=SimpleNamespace(stdout=container))
+    monkeypatch.setattr(subprocess, "run", run)
+
+    device_request.do_GET()
+    device = device_request.respond.call_args.kwargs["devices"][0]
+    assert device["state"] == state
+    if state == "quarantined":
+        assert device["reason"] == "Android reboot recovery has not been verified"
+
+    device_request.path = "/start"
+    device_request.respond.reset_mock()
+    device_request.do_POST()
+    device_request.respond.assert_called_once_with(409, error="The phone still has a reboot recovery reservation")
+    run.assert_called_once()
 
 
 def test_launch_mounts_private_config_generated_from_environment(launcher, monkeypatch):

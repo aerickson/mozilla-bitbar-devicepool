@@ -31,8 +31,17 @@ read_boot_id() {
     timeout 5 adb -s "$ANDROID_SERIAL" shell cat /proc/sys/kernel/random/boot_id | tr -d '\r'
 }
 
+read_android_state() {
+    # Resolve the current user in the Android shell.
+    # shellcheck disable=SC2016
+    timeout 5 adb -s "$ANDROID_SERIAL" shell '
+        getprop sys.boot_completed
+        am get-started-user-state "$(am get-current-user)"
+    ' | tr -d '\r'
+}
+
 recover_after_reboot() {
-    local previous_boot next_boot boot_completed deadline
+    local previous_boot next_boot android_state deadline
     touch "$recovery_directory/reboot-pending" || return 1
     stop_relay
     if previous_boot=$(read_boot_id) && [[ -n "$previous_boot" ]]; then
@@ -43,9 +52,9 @@ recover_after_reboot() {
         while (( SECONDS < deadline )); do
             if next_boot=$(read_boot_id 2>/dev/null) &&
                 [[ -n "$next_boot" && "$next_boot" != "$previous_boot" ]] &&
-                boot_completed=$(timeout 5 adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null) &&
-                [[ ${boot_completed//$'\r'/} == 1 ]]; then
-                echo 'Android reboot completed and ADB is ready'
+                android_state=$(read_android_state 2>/dev/null) &&
+                [[ "$android_state" == $'1\nRUNNING_UNLOCKED' ]]; then
+                echo 'Android reboot completed and the current user is unlocked'
                 rm "$recovery_directory/reboot-pending" || return 1
                 return 0
             fi

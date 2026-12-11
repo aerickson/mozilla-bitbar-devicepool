@@ -38,22 +38,23 @@ def device_request(launcher):
 
 
 @pytest.mark.parametrize(
-    ("docker_output", "adb_output", "boot_completed", "state"),
+    ("docker_output", "adb_output", "android_state", "state"),
     [
         ("devicepool-usb-phone\n", None, None, "busy"),
-        ("", "List of devices attached\nUSB123\tdevice\n", "1\n", "ready"),
+        ("", "List of devices attached\nUSB123\tdevice\n", "1\nRUNNING_UNLOCKED\n", "ready"),
+        ("", "List of devices attached\nUSB123\tdevice\n", "1\nRUNNING_LOCKED\n", "recovering"),
         ("", "List of devices attached\nUSB123\tdevice\n", "", "recovering"),
         ("", "List of devices attached\nUSB123\tunauthorized\nOTHER\tdevice\n", None, "offline"),
     ],
 )
 def test_devices_report_container_and_mac_adb_state(
-    device_request, monkeypatch, docker_output, adb_output, boot_completed, state
+    device_request, monkeypatch, docker_output, adb_output, android_state, state
 ):
     results = [SimpleNamespace(stdout=docker_output)]
     if adb_output is not None:
         results.append(SimpleNamespace(stdout=adb_output))
-    if boot_completed is not None:
-        results.append(SimpleNamespace(stdout=boot_completed))
+    if android_state is not None:
+        results.append(SimpleNamespace(stdout=android_state))
     run = Mock(side_effect=results)
     monkeypatch.setattr(subprocess, "run", run)
 
@@ -67,8 +68,16 @@ def test_devices_report_container_and_mac_adb_state(
     expected_adb = []
     if adb_output is not None:
         expected_adb.append(["adb", "devices"])
-    if boot_completed is not None:
-        expected_adb.append(["adb", "-s", "USB123", "shell", "getprop", "sys.boot_completed"])
+    if android_state is not None:
+        expected_adb.append(
+            [
+                "adb",
+                "-s",
+                "USB123",
+                "shell",
+                'getprop sys.boot_completed; am get-started-user-state "$(am get-current-user)"',
+            ]
+        )
     assert commands[1:] == expected_adb
 
 

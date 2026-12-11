@@ -109,13 +109,13 @@ configured serial and pool. A networking-only instance reports a null pool.
 }
 ```
 
-An existing worker container makes the phone `busy`. On macOS, host ADB must
-list the phone as authorized and Android must report `sys.boot_completed=1`
-before DLL returns `ready`. An authorized phone still booting is `recovering`.
-An absent or unauthorized phone is `offline`. On Linux the PoC checks for
-the USB device node. In both modes, the worker still verifies ADB and Android
-networking before claiming a task. If DLL cannot check the reservation or
-its status command fails, it returns `503`.
+An existing worker container makes the phone `busy`. On macOS, DLL requires
+authorized ADB, `sys.boot_completed=1`, and an unlocked Android user before
+it returns `ready`. A phone still booting or waiting for its first unlock is
+`recovering`. An absent or unauthorized phone is `offline`. On Linux the
+PoC checks for the USB device node. In both modes, the worker still verifies
+ADB and Android networking before claiming a task. If DLL cannot check the
+reservation or its status command fails, it returns `503`.
 
 `mmd` reads `/v1/devices` from the same host and port as the launch URL. It
 waits until the next poll when no phone in the pool is ready or the device
@@ -264,6 +264,18 @@ at task exit, validate that DLL holds the reservation through the disconnect
 and boot. The next worker starts its own relay and checks phone networking
 before claiming work.
 
+In the Mac canary, the task issued the reboot as its final device action and
+reported completion. `mmd` held the queued follow-up through the phone going
+offline and the transient status failure. After the phone became ready, the
+follow-up reported a different boot ID and passed with airplane mode on and
+Wi-Fi off. The mid-task canary reconnected to ADB after the reboot, but
+Gnirehtet could not restart while Android reported `RUNNING_LOCKED`. Repeat
+on an unattended fleet setup and on native Ubuntu before relying on mid-task
+recovery.
+[Task-exit reboot](https://firefox-ci-tc.services.mozilla.com/tasks/F3XwP2AmRwqdDNE6i1hk1g) ·
+[Follow-up task](https://firefox-ci-tc.services.mozilla.com/tasks/r2VH2Um-S_qpNhQ2ztWE_w) ·
+[Mid-task reboot probe](https://firefox-ci-tc.services.mozilla.com/tasks/rrvVxcmIQB2MsxH2pZIQ8g)
+
 Bead `mtd-zfa` tracks single-phone reboot recovery. In the manual Mac test,
 the Pixel rebooted even though the `adb reboot` command timed out. DLL
 reported `recovering`, and the follow-up canary ran with a new boot ID and
@@ -276,8 +288,9 @@ On the Mac, `--host-adb --reboot-after-task` enables the opt-in post-job hook
 for recovery testing. After Generic Worker finishes reporting the task, the wrapper
 stops Gnirehtet and requests `adb reboot`. DLL keeps the slot reserved and
 returns `409` while the phone recovers. Before releasing it, the wrapper
-checks that the same serial answers ADB, `sys.boot_completed` is `1`, and
-`/proc/sys/kernel/random/boot_id` has changed. DLL reports interrupted or
+checks that the same serial answers ADB, `sys.boot_completed` is `1`, the
+current Android user is unlocked, and `/proc/sys/kernel/random/boot_id` has
+changed. DLL reports interrupted or
 timed-out recoveries as quarantined, backed by state under
 `~/.local/state/device-lab/recovery/<serial>`. The Ubuntu implementation
 will also need to resolve the USB node again after the device re-enumerates.
@@ -302,6 +315,49 @@ reboot in its post-job hook. The probe covered the raw private-cloud job
 configuration used by `lt_run_cmd`.
 [Raw diagnostic job](../mozilla_bitbar_devicepool/lambdatest/run_cmd.py) ·
 [Mozilla v10 post-job hook](../mozilla_bitbar_devicepool/lambdatest/user_scripts/v10-disable-network-capture/hyperexecute.yaml.tmpl)
+
+### Fleet phone setup checklist
+
+- **Enroll a dedicated lab phone.** Start from the fleet's approved OS build
+  or a clean reset. Record the model, serial, build, security patch, pool,
+  host, USB port, and cable. Keep personal accounts and data off the device.
+  Use a dedicated test account when a workload needs one.
+- **Set Screen lock to None on dedicated unattended phones.** Reboot and
+  verify that Android reports `RUNNING_UNLOCKED` without anyone touching
+  the phone. On the Pixel, ADB and `sys.boot_completed` returned before
+  the first unlock, while Gnirehtet's activity remained unavailable.
+  Treat phones that require a first unlock as operator-attended until we
+  have an unattended recovery method for them.
+  [Android Direct Boot](https://developer.android.com/privacy-and-security/direct-boot)
+- **Enable USB debugging and authorize the assigned ADB key.** Test that
+  the phone reconnects with the same serial after reboot and cable replug.
+  Confirm that the worker can install and launch the APKs its tests need.
+  [Android USB debugging](https://developer.android.com/tools/adb#Enabling)
+- **Configure USB reverse tethering.** Install the pinned Gnirehtet APK
+  and approve its Android VPN prompt. For the pilot, use airplane mode
+  with Wi-Fi off and the host on Ethernet. Check actual Wi-Fi status
+  after restart and verify a phone-side HTTP request through the relay.
+- **Set the power and display baseline.** Use a reliable data cable and a
+  powered USB port. Keep the display awake while charging for workloads
+  that require it. Record orientation, brightness, locale, and animation
+  settings where they affect reproducibility.
+  [Android developer options](https://developer.android.com/studio/debug/dev-options)
+- **Control software and test state.** Schedule OS and app updates outside
+  test windows and rerun the provisioning canary after changes. Apply the
+  pool's cleanup policy to test apps, browser profiles, and files between
+  runs while retaining the fleet's ADB and VPN setup.
+- **Qualify the phone before adding capacity.** Run the ADB and networking
+  canary, reboot, and run it again. Compare boot IDs, verify DLL waits for
+  readiness, and record any operator steps still required.
+
+BitBar documents post-run app and data cleanup and pre-run reboots. LambdaTest
+documents configurable reset and retention for private devices. Our LambdaTest
+setup script keeps the screen awake while powered, and our post-job hook
+requests a reboot. The vendor lock-screen settings for our pools are
+unverified.
+[BitBar device cleaning](https://support.smartbear.com/bitbar/docs/general-information/handling-user-data/) ·
+[LambdaTest private device reset and retention](https://www.testmuai.com/support/docs/public-cloud-vs-private-cloud/) ·
+[Mozilla LambdaTest setup script](../mozilla_bitbar_devicepool/lambdatest/user_scripts/v10-disable-network-capture/setup_script.sh)
 
 ### Office device inventory and concurrency
 

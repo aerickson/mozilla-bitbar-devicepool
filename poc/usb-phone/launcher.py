@@ -105,11 +105,17 @@ class Launcher(BaseHTTPRequestHandler):
             if not any(line.split()[:2] == [self.serial, "device"] for line in result.stdout.splitlines()):
                 return "offline"
             boot = run_host_command(
-                ["adb", "-s", self.serial, "shell", "getprop", "sys.boot_completed"],
+                [
+                    "adb",
+                    "-s",
+                    self.serial,
+                    "shell",
+                    'getprop sys.boot_completed; am get-started-user-state "$(am get-current-user)"',
+                ],
                 timeout=5,
                 check=True,
             )
-            return "ready" if boot.stdout.strip() == "1" else "recovering"
+            return "ready" if boot.stdout.splitlines() == ["1", "RUNNING_UNLOCKED"] else "recovering"
 
         try:
             device = self.usb_device or find_usb_device(self.serial)

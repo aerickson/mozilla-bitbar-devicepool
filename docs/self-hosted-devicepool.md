@@ -373,12 +373,22 @@ Certificate verification lets the agent confirm it is talking to the manager
 before sending its token or accepting a start instruction. A TLS connection with
 verification disabled can encrypt traffic to an impostor. A TLS pre-shared key
 can authenticate peers without certificates because both sides prove possession
-of the key during the handshake. For the pilot, use ordinary HTTPS so agents can
-use standard HTTP clients and the system trust store. Use an existing ingress
-with automated renewal if available, or an ACME-capable reverse proxy on a
-standalone manager. Only the manager's HTTPS endpoint needs a certificate.
+of the key during the handshake. Use HTTPS for the pilot. With outbound agent
+connections, only the manager needs a server certificate. Use an existing
+ingress with automated renewal if available, or an ACME-capable reverse proxy
+on a standalone manager.
 [TLS 1.3 authentication](https://www.rfc-editor.org/rfc/rfc8446.html#section-1) ·
 [Caddy automated renewal](https://caddyserver.com/docs/automatic-https)
+
+For private TLS, install the public certificate of a long-lived private CA as
+an explicit trust bundle on each agent. Issue the manager a server certificate
+for its hostname under that CA. The manager can renew its certificate and rotate
+its key while agents keep the same trust bundle. An initial pilot can also trust
+a self-signed manager certificate directly. Replacing that certificate requires
+updating the agents' trust bundles. If the manager calls agents directly, each
+agent needs a server certificate, and the manager can use one CA bundle for all
+of them.
+[Requests TLS verification](https://requests.readthedocs.io/en/stable/user/advanced/#ssl-cert-verification)
 
 The agent accepts a typed `start` instruction and constructs the Docker launch
 from local configuration, including the approved image and device mapping. The

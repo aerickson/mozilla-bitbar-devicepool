@@ -76,17 +76,45 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
 poetry run mmd
 ```
 
-Set a pool's `launch_url` to its launcher's `/start` endpoint to enable launches.
-Use `null` for a read-only pool. Add entries under `pools` to monitor more pools
-in the same process. Each active entry needs its own launcher URL, and that
-launcher's Generic Worker config must name the same pool. The current launcher
-owns one phone. Multiple phones on one host need per-device reservations and
-container identities.
+The process beside Docker is the **device-lab launcher (DLL)**. In the current
+PoC, one DLL instance serves one configured pool and phone. Set the pool's
+`launch_url` to that instance's `/start` endpoint to enable launches, or use
+`null` to monitor the pool in read-only mode. Each active pool currently uses
+a distinct launcher URL.
 
-A positive pending count triggers `POST /start`. HTTP `202` means a container
-started and `409` means the phone is occupied. A lookup failure on one pool
-is logged and retried on the next poll. Generic Worker claims the actual task
-and reports its result to Taskcluster.
+A positive pending count triggers a loopback `POST /start` with an empty body.
+The HTTP `202` response contains the `container_id` once Docker starts the
+container. HTTP `409` means the phone is occupied, and `503` means the launch
+failed. A queue lookup failure is logged and retried on the next poll. Generic
+Worker claims the actual task and reports its result to Taskcluster.
+
+### Proposed shared launcher endpoint
+
+One DLL listener per host serves all of that host's pools. `mmd` sends
+`POST /start` with an `application/json` body.
+
+```json
+{
+  "pool": "proj-autophone/gecko-t-self-hosted-test-1",
+  "launch_id": "example-launch-001",
+  "device_serial": "example-phone-serial",
+  "worker_credentials": {
+    "client_id": "project/autophone/gecko-t-self-hosted-test",
+    "access_token": "<worker-token>"
+  }
+}
+```
+
+`pool` selects the Taskcluster queue and eligible phones. Omit
+`device_serial` to let DLL reserve any ready phone assigned to the pool, or
+include it to request a specific phone. Reuse the same `launch_id` on retries
+so DLL can return the recorded outcome. DLL holds the phone's reservation
+through the job, reboot, and recovery.
+
+`mmd` supplies the Taskcluster worker credentials with each launch, following
+the LambdaTest and BitBar model. DLL writes them to the temporary Generic
+Worker config for that launch and keeps them out of logs and durable launch
+records. Requests between hosts use verified HTTPS.
 
 ### Enable the canary worker
 
@@ -328,12 +356,12 @@ Android authorization.
 
 ## Adding a second host
 
-Run a host agent alongside Docker. Each agent opens an outbound HTTPS connection
-to the manager. The manager uses the reply to dispatch work to the host that owns
-the selected phone. The control API carries inventory, launch requests, and
-launch status. Generic Worker continues to talk directly to Taskcluster for task
-claims, logs, and artifacts. This requires one reachable HTTPS endpoint at the
-manager and zero inbound listeners on the phone hosts.
+Run DLL as the host agent alongside Docker. Each agent opens an outbound HTTPS
+connection to the manager. The manager uses the reply to dispatch work to the
+host that owns the selected phone. The control API carries inventory, launch
+requests, and launch status. Generic Worker continues to talk directly to
+Taskcluster for task claims, logs, and artifacts. This requires one reachable
+HTTPS endpoint at the manager and zero inbound listeners on the phone hosts.
 
 ### Proposed wire protocol
 
@@ -344,7 +372,7 @@ meaningful launch latency.
 | Direction | Contents |
 | --- | --- |
 | Agent → manager | Current phone IDs, readiness and pool assignments, plus launch IDs and their status. The check-in also serves as the heartbeat. |
-| Manager → agent | Zero or more `start` instructions with a `launch_id`, `phone_id`, `worker_pool_id`, and an expiry. The reply also acknowledges reported launch results. |
+| Manager → agent | Zero or more `start` instructions with the shared launcher request fields and an expiry. The reply also acknowledges reported launch results. |
 
 Retry delivery with the same launch ID until the agent reports it or the request
 expires. The agent records the reservation durably before starting Docker and

@@ -124,7 +124,7 @@ canary tasks because the Generic Worker insecure engine runs them as the same
 Unix user that can read the worker credentials.
 
 Verify the read-only `mmd` poll, then set `launch_url` to
-`http://127.0.0.1:8080/start` for the canary pool and restart `mmd`. Submit one
+`http://127.0.0.1:28480/start` for the canary pool and restart `mmd`. Submit one
 canary task and trace the pending count, HTTP launch, worker claim, and reported
 result. Confirm the Android VPN prompt has been approved and keep Wi-Fi and
 mobile data off while verifying USB networking.
@@ -238,7 +238,7 @@ Plug the phone into the Mac and authorize macOS ADB. The HTTP launcher starts
 the same worker image used by the direct USB PoC. In this mode the container's
 ADB client uses `host.docker.internal:5037` to reach the Mac ADB server. The
 phone stays on USB. The Gnirehtet relay runs in the worker container and is
-published on the Mac's loopback port `31416`, where the ADB reverse connection
+published on the Mac's loopback port `28481`, where the ADB reverse connection
 terminates. Start from the repo root, with `PHONE_SERIAL` set to the spare
 phone's serial.
 
@@ -249,7 +249,7 @@ docker build -t devicepool-usb-phone:poc poc/usb-phone
 python3 poc/usb-phone/launcher.py --host-adb --serial PHONE_SERIAL
 ```
 
-From another terminal, run `curl -i -X POST http://127.0.0.1:8080/start` and
+From another terminal, run `curl -i -X POST http://127.0.0.1:28480/start` and
 `docker logs -f devicepool-usb-phone`. Approve Android's VPN prompt when it
 appears. Put the phone in airplane mode, keep Wi-Fi off, and load a page from
 the phone. Stop the Android Gnirehtet session from its notification before
@@ -303,7 +303,7 @@ is occupied returns `409`. The image and device come from the local launcher
 configuration. A dedicated Docker volume preserves the container's ADB key.
 
 ```sh
-curl -i -X POST http://127.0.0.1:8080/start
+curl -i -X POST http://127.0.0.1:28480/start
 docker logs -f devicepool-usb-phone
 ```
 

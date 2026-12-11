@@ -1,3 +1,4 @@
+import errno
 import json
 import runpy
 import stat
@@ -26,6 +27,8 @@ def test_launch_mounts_private_config_generated_from_environment(launcher, monke
     config_paths = []
 
     def run_docker(command, *, env, **kwargs):
+        assert "GNIREHTET_RELAY_PORT=28481" in command
+        assert "127.0.0.1:28481:31417" in command
         mount = command[command.index("--mount") + 1]
         source, target = mount.split(",target=")
         config_path = Path(source.removeprefix("type=bind,source="))
@@ -46,6 +49,7 @@ def test_launch_mounts_private_config_generated_from_environment(launcher, monke
 
     class StubServer:
         def __init__(self, address, handler):
+            assert address == ("127.0.0.1", 28480)
             self.server_port = address[1]
             self.handler = handler
 
@@ -85,3 +89,14 @@ def test_partial_worker_credentials_fail_before_listening(launcher, monkeypatch,
     assert error.value.code == 2
     assert "Set both MMD_WORKER_CLIENT_ID and MMD_WORKER_ACCESS_TOKEN" in capsys.readouterr().err
     server.assert_not_called()
+
+
+def test_port_in_use_suggests_override(launcher, monkeypatch, capsys):
+    server = Mock(side_effect=OSError(errno.EADDRINUSE, "Address already in use"))
+    monkeypatch.setitem(launcher.__globals__, "HTTPServer", server)
+
+    with pytest.raises(SystemExit) as error:
+        launcher(["--serial", "USB123"])
+
+    assert error.value.code == 1
+    assert "Launcher port 28480 on 127.0.0.1 is in use. Choose another port with --port." in capsys.readouterr().err

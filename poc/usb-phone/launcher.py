@@ -1,6 +1,7 @@
 """Run a one-phone PoC with Docker and an attached Android device."""
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -14,6 +15,8 @@ from pathlib import Path
 
 CONTAINER = "devicepool-usb-phone"
 IMAGE = "devicepool-usb-phone:poc"
+LAUNCH_PORT = 28480
+MAC_RELAY_PORT = 28481
 WORKER_CONFIG_TARGET = "/run/devicepool-input/generic-worker.config"
 WORKER_SIGNING_KEY = "/var/lib/devicepool-worker/ed25519.key"
 WORKER_CONFIG_TEMPLATE = Path(__file__).with_name("generic-worker.config.example.json")
@@ -95,8 +98,10 @@ class Launcher(BaseHTTPRequestHandler):
                 options = [
                     "--env",
                     "ADB_SERVER_SOCKET=tcp:host.docker.internal:5037",
+                    "--env",
+                    f"GNIREHTET_RELAY_PORT={MAC_RELAY_PORT}",
                     "--publish",
-                    "127.0.0.1:31416:31417",
+                    f"127.0.0.1:{MAC_RELAY_PORT}:31417",
                 ]
             else:
                 device = self.usb_device or find_usb_device(self.serial)
@@ -125,7 +130,7 @@ def main(argv=None):
     worker = parser.add_mutually_exclusive_group()
     worker.add_argument("--worker-config", type=Path, help="Mount a standalone Generic Worker JSON config at runtime")
     worker.add_argument("--pool", help="Pool for env credentials (default: proj-autophone/gecko-t-self-hosted-test-1)")
-    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--port", type=int, default=LAUNCH_PORT, help=f"Launcher HTTP port (default: {LAUNCH_PORT})")
     args = parser.parse_args(argv)
     if not args.serial:
         parser.error("Set MMD_DEVICE_SERIAL or pass --serial with the Android USB serial")
@@ -165,7 +170,12 @@ def main(argv=None):
             serial=args.serial,
             host_adb=args.host_adb,
         )
-        server = resources.enter_context(HTTPServer(("127.0.0.1", args.port), handler))
+        try:
+            server = resources.enter_context(HTTPServer(("127.0.0.1", args.port), handler))
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                raise
+            parser.exit(1, f"Launcher port {args.port} on 127.0.0.1 is in use. Choose another port with --port.\n")
         print(f"Listening on http://127.0.0.1:{server.server_port}/start", flush=True)
         try:
             server.serve_forever()

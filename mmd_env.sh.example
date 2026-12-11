@@ -1,0 +1,4 @@
+#!/bin/sh
+# Copy this to mmd_env.sh, keep it private, and fill in the token from 1Password.
+export MMD_WORKER_CLIENT_ID='project/autophone/gecko-t-self-hosted-test'
+export MMD_WORKER_ACCESS_TOKEN=''

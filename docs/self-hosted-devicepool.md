@@ -69,6 +69,32 @@ Taskcluster pending counts → Devicepool manager → Host launcher → Docker w
 | The [Ronin Puppet Ubuntu 24.04 hardware worker migration](https://github.com/mozilla-platform-ops/ronin_puppet/commit/5d5af3013bfdadcdd651d9a2fbc6cc7f07c8dc30) for direct Generic Worker v115+ startup and configuration. | A complete `generic-worker.config` for the canary pool, with a stable worker ID, one-task limit, short idle timeout, and credentials supplied at runtime. |
 | The existing Taskcluster task payload and test harness. | USB assignment, readiness checks, device recovery, and Docker lifecycle management. |
 
+### Worker image and job recipe revisions
+
+DLL owns the worker image and pins it by digest. The image ships the Android
+tools, Generic Worker, Gnirehtet, and the code for the normal worker lifecycle.
+This is the equivalent of BitBar's `DOCKER_IMAGE_VERSION`. `mmd` owns the
+per-pool job recipe. Keep it in `mmd.yml` for now and use typed settings such
+as `post: [reboot]` to select behavior already supported by the image. Named
+recipe files can serve pools that share the same settings.
+[BitBar image configuration](../config/config-v3-server.yml) ·
+[LambdaTest user script configuration](../config/lambdatest.yml)
+
+LambdaTest's versioned user scripts gave us a way to test runtime changes on
+a vendor-managed image. Preserve that ability for controlled
+comparisons in the device lab. Use the same worker image digest and comparable
+phones for the baseline and candidate runs. If the change needs code, let a
+test-pool recipe request an approved script bundle pinned to a revision. DLL
+mounts the bundle read-only for that launch. For example, `test-1` can use the
+image's recovery hook while `test-2` uses a candidate hook on the same image.
+
+Use external scripts for controlled tests and one-off diagnosis or recovery.
+Fold a proven change into the next image when it becomes part of the normal
+worker lifecycle. Keep the image digest, recipe revision, and any script
+bundle revision in the launch record so a canary result can be reproduced.
+The current PoC uses a local image tag and inline recipes. Release pinning
+and selecting a script bundle are proposed.
+
 ## `mmd` PoC
 
 `mmd` is a Python console entry point beside `mbd` and `mld`. It reads
@@ -254,9 +280,9 @@ task routing for the Ubuntu pilot before rollout.
    that fails recovery and record the reason. Label containers with the phone
    and launch ID so the service can recover reservations after a restart.
 
-Record the host, phone, worker pool, image version, launch ID, and Taskcluster
-task and run IDs where available. That gives operators a way to connect a
-Treeherder result to the host's USB and container events.
+Include the host, phone, worker pool, launch ID, and Taskcluster task and run
+IDs where available in the launch record. That gives operators a way to
+connect a Treeherder result to the host's USB and container events.
 
 ### Reboot between jobs
 

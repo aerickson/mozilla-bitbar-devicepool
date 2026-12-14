@@ -54,14 +54,15 @@ engineering judgment rather than measured effort or Ubuntu completion.
 
 ## Who dispatches what
 
-**The manager requests capacity for a pool.** `mmd` polls Taskcluster for pending
-counts. With the shared launcher endpoint, DLL can choose any ready phone in the
-pool. A targeted request, including a dispatch based on multi-host inventory,
-can name a specific phone.
+**The manager owns pool eligibility.** `mmd` polls Taskcluster for pending
+counts and decides which phones are eligible for each pool using its pool
+configuration and Taskcluster quarantine state. It selects a phone for a
+single-host launch or supplies eligible phones to the Fleet API for placement.
 
 **DLL controls phone reservations and host capacity.** It enforces the
-worker limit in the host's local configuration across all pools, starts the
-container, and holds the phone reservation through cleanup and recovery.
+worker limit in the host's local configuration across all launches, starts the
+container, and holds the phone reservation through cleanup and recovery. Even
+phones assigned to different pools share the CPU and USB buses of their host.
 
 **The worker wrapper prepares and recovers Android.** It starts ADB and
 Gnirehtet, verifies phone networking, and starts Generic Worker. The proposed
@@ -175,21 +176,20 @@ state check fails. DLL still reserves the device at launch time because its
 state can change between requests. Reuse the snapshot in future multi-host
 check-ins.
 
-Have DLL report its available worker slots alongside phone readiness. `mmd`
-uses both to size requests for each host. A launch still needs an eligible
-phone and a worker slot when DLL handles the request.
+For the shared launcher, have DLL report available worker slots alongside
+phone identities, hardware attributes, and local readiness. `mmd` uses this
+inventory to apply its pool eligibility rules and size requests for the host.
 
 Add Taskcluster quarantine support to `mmd` using the existing per-pool
 quarantine lookup. Match quarantined worker IDs to device serials and omit
-those phones from eligible capacity. If DLL can choose among several phones,
-send an eligible serial so it cannot select a quarantined one. DLL will also
-need to report local recovery failures with a quarantine reason.
+those phones from eligible capacity. DLL reports local recovery failures with
+a quarantine reason.
 
 ### Proposed shared launcher endpoint
 
 Bead `mtd-o6v` tracks implementation of this request.
 
-One DLL listener per host serves all of that host's pools. `mmd` sends
+One DLL listener per host accepts requests for its attached phones. `mmd` sends
 `POST /start` with an `application/json` body.
 
 ```json
@@ -205,11 +205,11 @@ One DLL listener per host serves all of that host's pools. `mmd` sends
 }
 ```
 
-`pool` selects the Taskcluster queue and eligible phones. Omit
-`device_serial` to let DLL reserve any ready phone assigned to the pool, or
-include it to request a specific phone. Reuse the same `launch_id` on retries
-so DLL can return the recorded outcome. DLL holds the phone's reservation
-through the job, reboot, and recovery.
+`mmd` supplies an eligible `device_serial` and the target Taskcluster `pool`.
+DLL uses the pool for Generic Worker configuration and launch records. It
+checks that the phone is local, ready, and unreserved and that the host has a
+slot. Reuse the same `launch_id` on retries so DLL can return the recorded
+outcome. DLL holds the phone's reservation through the job, reboot, and recovery.
 
 `mmd` supplies the Taskcluster worker credentials with each launch, following
 the LambdaTest and BitBar model. DLL writes them to the temporary Generic
@@ -283,15 +283,16 @@ task routing for the Ubuntu pilot before rollout.
 ## First implementation on one host
 
 1. Configure a dedicated canary worker pool and start with one phone. The host
-   inventory maps each phone's hardware serial to a stable Taskcluster worker ID
-   and pool. Confirm the standalone worker credential setup with Firefox CI.
+   inventory maps each phone's hardware serial to a stable Taskcluster worker ID.
+   Configure pool eligibility in `mmd` and confirm the standalone worker
+   credential setup with Firefox CI.
 2. Run the manager and launcher on the same host. In each poll, count workers
    already starting or waiting for a claim against pending demand. Bound new
    requests by both eligible ready phones and the available slots DLL reports.
    Pending counts can lag and a worker may start after the queue clears, so
    bound its idle wait.
 3. Reserve the phone and a host worker slot atomically before calling Docker.
-   Count starting and running workers against the host limit across all pools.
+   Count all starting and running workers against the host limit.
    Release the worker slot if launch fails or the container exits. Start a fresh
    container for one task with only that phone's USB device passed through and
    an ADB server inside the container. The host service holds Docker access.
@@ -584,14 +585,26 @@ the worker detected the phone's serial but stayed `offline` with Debian ADB
 reverse-tethering test remains pending because the worker did not reach
 Android authorization.
 
-## Adding a second host
+## Managing multiple DLL hosts
 
-Run DLL as the host agent alongside Docker. Each agent opens an outbound HTTPS
-connection to the manager. The manager uses the reply to dispatch work to the
-host that owns the selected phone. The control API carries inventory, launch
-requests, and launch status. Generic Worker continues to talk directly to
-Taskcluster for task claims, logs, and artifacts. This requires one reachable
-HTTPS endpoint at the manager and zero inbound listeners on the phone hosts.
+Run a DLL agent beside Docker on each host and give `mmd` one logical Fleet API.
+For the two-host trial, run the API alongside `mmd`. If it later needs separate
+deployment or multiple replicas, use one endpoint backed by shared durable
+state for inventory and launch assignments.
+
+- **`mmd`** calculates demand from Taskcluster pending counts and workers
+  already starting or waiting to claim work. It supplies the target pool and
+  eligible phones for placement. Pool eligibility can evolve in `mmd`
+  independently of how agents manage hardware.
+- **Fleet API** tracks host and phone inventory, available worker slots, and
+  launch status. It selects eligible phones on hosts with fresh check-ins and
+  room for more workers, accounting for outstanding assignments. Operators
+  can drain a host before maintenance, quarantine a phone, and inspect why
+  a request is waiting for capacity.
+- **DLL agent** checks in over outbound HTTPS. It rechecks the requested phone
+  and host slot, reserves both before starting Docker, and manages local
+  recovery. Generic Worker communicates directly with Taskcluster for task
+  claims, logs, artifacts, and results.
 
 ### Proposed wire protocol
 
@@ -601,29 +614,29 @@ meaningful launch latency.
 
 | Direction | Contents |
 | --- | --- |
-| Agent → manager | Current phone IDs, readiness and pool assignments, available worker slots, plus launch IDs and their status. The check-in also serves as the heartbeat. |
-| Manager → agent | Zero or more `start` instructions with the shared launcher request fields and an expiry. The reply also acknowledges reported launch results. |
+| Agent → Fleet API | Phone IDs, hardware attributes, local readiness, available worker slots, and launch status. The check-in also serves as the heartbeat. |
+| Fleet API → agent | Zero or more `start` instructions with the shared launcher request fields and an expiry. The reply also acknowledges reported launch results. |
 
 Retry delivery with the same launch ID until the agent reports it or the request
 expires. The agent records the reservation durably before starting Docker and
 returns the recorded outcome on duplicate delivery. It rejects expired starts,
-pool mismatches, starts for phones it no longer considers ready, and new
-launches when the host has no worker slots available. Terminal
-results are reported until the manager acknowledges them. Docker labels let the
-agent reconcile launches after a crash between reserving a phone and recording
-the container state.
+starts for unknown or unavailable phones, and new launches when the host has
+no worker slots available. It reports terminal results until the Fleet API
+acknowledges them. Docker labels let the agent reconcile launches after a crash
+between reserving a phone and recording the container state.
 
-If check-ins stop, the manager stops dispatching to that host. Outstanding starts
-count against available capacity until they are acknowledged or expire. Running
-workers can finish through Taskcluster, and the agent reconciles its containers
-before advertising capacity again. After a manager restart, wait for fresh
+If check-ins stop, the Fleet API stops assigning launches to that host.
+Outstanding starts reserve the selected phone and consume capacity until a
+check-in accounts for them or they expire. Running workers can finish through
+Taskcluster. A reconnecting agent reconciles its containers and reservations
+before advertising capacity again. After an API restart, wait for fresh
 inventory before dispatching to a host.
 
 ### Transport and host authentication
 
 Use standard HTTPS with server certificate and hostname validation. Give each
 agent its own randomly generated bearer token, provisioned through host secret
-management. The manager maps that token to exactly one host and its allowed
+management. The Fleet API maps that token to exactly one host and its allowed
 inventory. Rotation or revocation is per host. Keep tokens out of logs, URLs,
 and worker containers. This is separate from Taskcluster worker authentication.
 [Bearer token transport](https://www.rfc-editor.org/rfc/rfc6750.html#section-5.3)
@@ -633,7 +646,7 @@ before sending its token or accepting a start instruction. A TLS connection with
 verification disabled can encrypt traffic to an impostor. A TLS pre-shared key
 can authenticate peers without certificates because both sides prove possession
 of the key during the handshake. Use HTTPS for the pilot. With outbound agent
-connections, only the manager needs a server certificate. Use an existing
+connections, only the Fleet API needs a server certificate. Use an existing
 ingress with automated renewal if available, or an ACME-capable reverse proxy
 on a standalone manager.
 [TLS 1.3 authentication](https://www.rfc-editor.org/rfc/rfc8446.html#section-1) ·
@@ -712,7 +725,8 @@ These follow-ups are tracked here until they need their own beads.
   host CPU load, queue-to-claim latency, and idle-worker cost during pilot runs.
 - **Audit and package Gnirehtet.** Review pinned source, reproduce the relay
   and APK builds, and sign the APK with a key we control before wider rollout.
-- **Add multi-host dispatch.** Implement outbound DLL check-ins, verified
-  HTTPS, per-host tokens, and retry handling once the single-host lifecycle
-  works. Test retrying a start after dropping the check-in reply, rejecting a
-  revoked token, and rejecting inventory reported by another host's token.
+- **Add multi-host dispatch.** Implement Fleet API placement and operational
+  controls, outbound DLL check-ins, per-host tokens, and retry handling once
+  the single-host lifecycle works. Test retrying a start after dropping the
+  check-in reply, rejecting a revoked token, and rejecting inventory reported
+  by another host's token.

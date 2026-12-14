@@ -6,3 +6,16 @@ pools:
     # Enable on dedicated fleet phones that can recover without a first unlock.
     # post: [reboot]
     post: []
+    # Proposed shared-DLL config. The current mmd parser does not read this list.
+    # Substitute lab USB serials before using it. The first two entries show
+    # the phones used in the Mac smoke test. Add the other six for the pilot.
+    # The pilot host's concurrent worker limit of eight is set in DLL.
+    # device_serials:
+    #   - "<pixel-7-usb-serial>"
+    #   - "<pixel-10-pro-usb-serial>"
+    #   - "<lab-phone-3-usb-serial>"
+    #   - "<lab-phone-4-usb-serial>"
+    #   - "<lab-phone-5-usb-serial>"
+    #   - "<lab-phone-6-usb-serial>"
+    #   - "<lab-phone-7-usb-serial>"
+    #   - "<lab-phone-8-usb-serial>"

@@ -1,4 +1,4 @@
-"""Run a one-phone PoC with Docker and an attached Android device."""
+"""Serve Docker worker launches for Android phones attached to this host."""
 
 import argparse
 import errno
@@ -80,9 +80,23 @@ def run_host_command(command, timeout, *, check=False):
 
 class Launcher(BaseHTTPRequestHandler):
     timeout = 8
+    devices = None
+    container_name = CONTAINER
+    relay_port = MAC_RELAY_PORT
 
     def __init__(
-        self, *args, docker_command, usb_device, serial, host_adb, pool, recovery_directory, reboot_after_task
+        self,
+        *args,
+        docker_command,
+        usb_device,
+        serial,
+        host_adb,
+        pool,
+        recovery_directory,
+        reboot_after_task,
+        devices=None,
+        max_workers=None,
+        relay_port=MAC_RELAY_PORT,
     ):
         self.docker_command = docker_command
         self.usb_device = usb_device
@@ -91,7 +105,24 @@ class Launcher(BaseHTTPRequestHandler):
         self.pool = pool
         self.recovery_directory = recovery_directory
         self.reboot_after_task = reboot_after_task
+        self.devices = devices
+        self.max_workers = max_workers
+        self.relay_port = relay_port
         super().__init__(*args)
+
+    def select_device(self, serial):
+        self.serial = serial
+        self.docker_command, self.pool, self.recovery_directory, self.relay_port = self.devices[serial]
+        self.container_name = f"{CONTAINER}-{serial}"
+
+    def active_containers(self):
+        name_filter = f"name=^/{CONTAINER}" + ("-" if self.devices is not None else "$")
+        result = run_host_command(
+            ["docker", "ps", "--all", "--filter", name_filter, "--format", "{{.Names}}"],
+            timeout=5,
+            check=True,
+        )
+        return set(result.stdout.splitlines())
 
     def respond(self, status, **data):
         payload = json.dumps(data).encode()
@@ -104,10 +135,15 @@ class Launcher(BaseHTTPRequestHandler):
     def is_local_request(self):
         return not self.headers.get("Origin") and self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
 
-    def unreserved_device_state(self):
+    def authorized_adb_serials(self):
+        result = run_host_command(["adb", "devices"], timeout=5, check=True)
+        return {parts[0] for line in result.stdout.splitlines() if (parts := line.split())[1:2] == ["device"]}
+
+    def unreserved_device_state(self, authorized_serials=None):
         if self.host_adb:
-            result = run_host_command(["adb", "devices"], timeout=5, check=True)
-            if not any(line.split()[:2] == [self.serial, "device"] for line in result.stdout.splitlines()):
+            if authorized_serials is None:
+                authorized_serials = self.authorized_adb_serials()
+            if self.serial not in authorized_serials:
                 return "offline"
             boot = run_host_command(
                 [
@@ -145,45 +181,54 @@ class Launcher(BaseHTTPRequestHandler):
             return
 
         try:
-            containers = run_host_command(
-                ["docker", "ps", "--all", "--filter", f"name=^/{CONTAINER}$", "--format", "{{.Names}}"],
-                timeout=5,
-                check=True,
-            )
-            reserved = CONTAINER in containers.stdout.splitlines()
-            state = self.recovery_state()
-            if state == "recovering" and not reserved:
-                state = "quarantined"
-            if state is None:
-                state = "busy" if reserved else self.unreserved_device_state()
+            containers = self.active_containers()
+            if self.devices is None:
+                self.respond(HTTPStatus.OK, devices=[self.device_status(containers)])
+                return
+            authorized_serials = self.authorized_adb_serials() if self.host_adb else None
+            devices = []
+            for serial in self.devices:
+                self.select_device(serial)
+                devices.append(self.device_status(containers, authorized_serials))
+            available = max(0, self.max_workers - len(containers))
+            self.respond(HTTPStatus.OK, devices=devices, available_worker_slots=available)
         except (OSError, subprocess.SubprocessError):
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE, error="Could not determine device state")
-            return
 
+    def device_status(self, containers, authorized_serials=None):
+        reserved = self.container_name in containers
+        state = self.recovery_state()
+        if state == "recovering" and not reserved:
+            state = "quarantined"
+        if state is None:
+            state = "busy" if reserved else self.unreserved_device_state(authorized_serials)
         device = {"serial": self.serial, "pool": self.pool, "state": state}
         if state == "quarantined":
             device["reason"] = "Android reboot recovery has not been verified"
-        self.respond(HTTPStatus.OK, devices=[device])
+        return device
 
-    def requested_reboot(self):
+    def launch_request(self):
         if self.headers.get("Transfer-Encoding"):
             raise ValueError("Use Content-Length for the launch request")
         length = int(self.headers.get("Content-Length", "0"))
         if not 0 <= length <= 1024:
             raise ValueError("Launch request body must be at most 1024 bytes")
         if not length:
-            return self.reboot_after_task
+            if self.devices is not None:
+                raise ValueError("Shared launcher requests must specify a device_serial and pool")
+            return self.reboot_after_task, None, None
         if self.headers.get("Content-Type", "").partition(";")[0].strip().lower() != "application/json":
             raise ValueError("Launch request body must be application/json")
         body = self.rfile.read(length)
         if len(body) != length:
             raise ValueError("Incomplete launch request body")
         launch_request = json.loads(body)
-        if not isinstance(launch_request, dict) or launch_request.keys() != {"post"}:
-            raise ValueError("Launch request must contain only the post field")
+        expected_fields = {"post"} if self.devices is None else {"post", "pool", "device_serial"}
+        if not isinstance(launch_request, dict) or launch_request.keys() != expected_fields:
+            raise ValueError(f"Launch request must contain: {', '.join(sorted(expected_fields))}")
         if launch_request["post"] not in ([], ["reboot"]):
             raise ValueError("post must be [] or [reboot]")
-        return launch_request["post"] == ["reboot"]
+        return launch_request["post"] == ["reboot"], launch_request.get("device_serial"), launch_request.get("pool")
 
     def do_POST(self):
         if self.path != "/start":
@@ -193,13 +238,21 @@ class Launcher(BaseHTTPRequestHandler):
             self.respond(HTTPStatus.FORBIDDEN, error="Use the local command-line endpoint")
             return
         try:
-            reboot = self.requested_reboot()
+            reboot, serial, pool = self.launch_request()
         except ValueError as exc:
             self.respond(HTTPStatus.BAD_REQUEST, error=str(exc))
             return
         except OSError:
             self.respond(HTTPStatus.REQUEST_TIMEOUT, error="Could not read the launch request")
             return
+        if self.devices is not None:
+            if not isinstance(serial, str) or serial not in self.devices:
+                self.respond(HTTPStatus.BAD_REQUEST, error="Unknown device_serial")
+                return
+            self.select_device(serial)
+            if not isinstance(pool, str) or pool != self.pool:
+                self.respond(HTTPStatus.UNPROCESSABLE_ENTITY, error="Pool does not match the worker configuration")
+                return
         if reboot and (not self.host_adb or self.pool is None or self.recovery_directory is None):
             self.respond(
                 HTTPStatus.UNPROCESSABLE_ENTITY, error="Post-job reboot requires Mac host ADB and a worker pool"
@@ -210,18 +263,25 @@ class Launcher(BaseHTTPRequestHandler):
             return
 
         try:
+            if self.devices is not None:
+                # HTTPServer handles one request at a time. Keep the capacity check
+                # and Docker reservation in the same request, including on restart.
+                containers = self.active_containers()
+                if len(containers) >= self.max_workers or self.device_status(containers)["state"] != "ready":
+                    self.respond(HTTPStatus.CONFLICT, error="No host slot or phone is unavailable")
+                    return
             if self.host_adb:
                 options = [
                     "--env",
                     "ADB_SERVER_SOCKET=tcp:host.docker.internal:5037",
                     "--env",
-                    f"GNIREHTET_RELAY_PORT={MAC_RELAY_PORT}",
+                    f"GNIREHTET_RELAY_PORT={self.relay_port}",
                     "--publish",
-                    f"127.0.0.1:{MAC_RELAY_PORT}:31417",
+                    f"127.0.0.1:{self.relay_port}:31417",
                 ]
             else:
                 device = self.usb_device or find_usb_device(self.serial)
-                options = ["--device", device, "--volume", "devicepool-usb-phone-adb:/root/.android"]
+                options = ["--device", device, "--volume", f"{self.container_name}-adb:/root/.android"]
             if reboot:
                 self.recovery_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
                 options.extend(
@@ -241,9 +301,42 @@ class Launcher(BaseHTTPRequestHandler):
             self.respond(HTTPStatus.SERVICE_UNAVAILABLE, error=launch.stderr.strip())
 
 
+def device_launch_settings(args, resources, serial, container):
+    worker_args = argparse.Namespace(**vars(args))
+    worker_args.serial = serial
+    config_path, pool = prepare_worker_config(worker_args, resources)
+    command = [
+        "docker",
+        "run",
+        "--detach",
+        "--rm",
+        "--init",
+        "--name",
+        container,
+        "--pull=never",
+        "--env",
+        f"ANDROID_SERIAL={serial}",
+    ]
+    if config_path is not None:
+        command.extend(
+            [
+                "--mount",
+                f"type=bind,source={config_path},target={WORKER_CONFIG_TARGET},readonly",
+                "--volume",
+                f"{container}-worker:/var/lib/devicepool-worker",
+            ]
+        )
+    recovery_directory = None
+    if re.fullmatch(r"[A-Za-z0-9_-]+", serial):
+        recovery_directory = Path.home() / ".local/state/device-lab/recovery" / serial
+    return command, pool, recovery_directory
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--serial", default=os.getenv("MMD_DEVICE_SERIAL"), help="Override MMD_DEVICE_SERIAL")
+    parser.add_argument("--serial", action="append", help="Attached phone serial. Repeat for a shared launcher.")
+    parser.add_argument("--max-workers", type=int, help="Host worker limit for the shared launcher")
+    parser.add_argument("--relay-port", type=int, default=MAC_RELAY_PORT, help="First Mac relay port")
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--usb-device", help="Override automatic USB node lookup on the Linux Docker host")
     transport.add_argument("--host-adb", action="store_true", help="Connect to macOS ADB through Docker Desktop")
@@ -255,52 +348,59 @@ def main(argv=None):
     )
     parser.add_argument("--port", type=int, default=LAUNCH_PORT, help=f"Launcher HTTP port (default: {LAUNCH_PORT})")
     args = parser.parse_args(argv)
-    if not args.serial:
+    serials = args.serial or [os.getenv("MMD_DEVICE_SERIAL")]
+    if not serials[0]:
         parser.error("Set MMD_DEVICE_SERIAL or pass --serial with the Android USB serial")
     if args.usb_device and not re.fullmatch(r"/dev/bus/usb/[0-9]{3}/[0-9]{3}", args.usb_device):
         parser.error("--usb-device must be a /dev/bus/usb/BBB/DDD node")
-    safe_serial = re.fullmatch(r"[A-Za-z0-9_-]+", args.serial)
+    shared = len(serials) > 1 or args.max_workers is not None
+    if shared:
+        if args.max_workers is None or args.max_workers < 1:
+            parser.error("The shared launcher requires a positive --max-workers limit")
+        if len(set(serials)) != len(serials) or any(not re.fullmatch(r"[A-Za-z0-9_-]+", serial) for serial in serials):
+            parser.error("Shared launcher serials must be distinct and use letters, digits, hyphens, or underscores")
+        if args.worker_config or args.usb_device or args.reboot_after_task:
+            parser.error(
+                "A shared launcher uses environment credentials, per-phone USB lookup, and request reboot policy"
+            )
+    if not 1 <= args.relay_port <= 65536 - len(serials):
+        parser.error("Mac relay ports are out of range")
+    if args.host_adb and args.relay_port <= args.port < args.relay_port + len(serials):
+        parser.error("The launcher port overlaps the Mac relay ports")
+    safe_serial = re.fullmatch(r"[A-Za-z0-9_-]+", serials[0])
     if args.reboot_after_task and not (args.host_adb and safe_serial):
         parser.error("--reboot-after-task requires --host-adb and an Android serial suitable for a worker ID")
-    recovery_directory = Path.home() / ".local/state/device-lab/recovery" / args.serial if safe_serial else None
-
-    docker_command = [
-        "docker",
-        "run",
-        "--detach",
-        "--rm",
-        "--init",
-        "--name",
-        CONTAINER,
-        "--pull=never",
-        "--env",
-        f"ANDROID_SERIAL={args.serial}",
-    ]
     with ExitStack() as resources:
         try:
-            config_path, pool = prepare_worker_config(args, resources)
+            if shared:
+                devices = {
+                    serial: (*device_launch_settings(args, resources, serial, f"{CONTAINER}-{serial}"), port)
+                    for port, serial in enumerate(serials, args.relay_port)
+                }
+                if any(pool is None for _, pool, _, _ in devices.values()):
+                    parser.error("The shared launcher requires worker credentials and a configured pool")
+                docker_command, pool, recovery_directory, _ = devices[serials[0]]
+            else:
+                devices = None
+                docker_command, pool, recovery_directory = device_launch_settings(
+                    args, resources, serials[0], CONTAINER
+                )
         except (OSError, ValueError) as exc:
             parser.error(f"Could not prepare the worker config: {exc}")
-        if config_path is not None:
-            docker_command.extend(
-                [
-                    "--mount",
-                    f"type=bind,source={config_path},target={WORKER_CONFIG_TARGET},readonly",
-                    "--volume",
-                    "devicepool-usb-phone-worker:/var/lib/devicepool-worker",
-                ]
-            )
         if args.reboot_after_task and pool is None:
             parser.error("--reboot-after-task requires a Generic Worker configuration with a worker pool")
         handler = partial(
             Launcher,
             docker_command=docker_command,
             usb_device=args.usb_device,
-            serial=args.serial,
+            serial=serials[0],
             host_adb=args.host_adb,
             pool=pool,
             recovery_directory=recovery_directory,
             reboot_after_task=args.reboot_after_task,
+            devices=devices,
+            max_workers=args.max_workers,
+            relay_port=args.relay_port,
         )
         try:
             server = resources.enter_context(HTTPServer(("127.0.0.1", args.port), handler))

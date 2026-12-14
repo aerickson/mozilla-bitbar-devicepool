@@ -267,6 +267,76 @@ def test_partial_worker_credentials_fail_before_listening(launcher, monkeypatch,
     server.assert_not_called()
 
 
+@pytest.mark.parametrize("worker_limit", [2, 8])
+def test_shared_launcher_uses_distinct_resources_and_enforces_host_limit(launcher, monkeypatch, tmp_path, worker_limit):
+    monkeypatch.setenv("MMD_WORKER_CLIENT_ID", "fake-client")
+    monkeypatch.setenv("MMD_WORKER_ACCESS_TOKEN", "fake-token")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pool = "proj-autophone/gecko-t-self-hosted-test-1"
+    serials = [f"USB{number}" for number in range(worker_limit + 1)]
+    containers = []
+    launched = []
+
+    def run(command, **kwargs):
+        if command[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(command, 0, "\n".join(containers), "")
+        if command == ["adb", "devices"]:
+            return subprocess.CompletedProcess(command, 0, "\n".join(f"{serial}\tdevice" for serial in serials), "")
+        if command[0] == "adb":
+            return subprocess.CompletedProcess(command, 0, "1\nRUNNING_UNLOCKED\n", "")
+        assert command[:2] == ["docker", "run"]
+        containers.append(command[command.index("--name") + 1])
+        launched.append(command)
+        return subprocess.CompletedProcess(command, 0, containers[-1], "")
+
+    class StubServer:
+        def __init__(self, address, handler):
+            self.server_port = address[1]
+            self.handler = handler
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def request(self, path):
+            request = object.__new__(self.handler.func)
+            request.__dict__.update(self.handler.keywords)
+            request.path = path
+            request.headers = {"Host": f"127.0.0.1:{self.server_port}"}
+            request.server = self
+            request.respond = Mock()
+            return request
+
+        def serve_forever(self):
+            inventory = self.request("/v1/devices")
+            inventory.do_GET()
+            assert inventory.respond.call_args.kwargs["available_worker_slots"] == worker_limit
+            assert [device["serial"] for device in inventory.respond.call_args.kwargs["devices"]] == serials
+            requests = [(serials[0], 202), (serials[0], 409)]
+            requests.extend((serial, 202) for serial in serials[1:worker_limit])
+            requests.append((serials[-1], 409))
+            for serial, status in requests:
+                request = self.request("/start")
+                set_launch_body(request, {"post": [], "pool": pool, "device_serial": serial})
+                request.do_POST()
+                assert request.respond.call_args.args == (status,)
+
+            for port, (command, serial) in enumerate(zip(launched, serials), start=28481):
+                assert f"ANDROID_SERIAL={serial}" in command
+                assert f"127.0.0.1:{port}:31417" in command
+                assert f"devicepool-usb-phone-{serial}-worker:/var/lib/devicepool-worker" in command
+
+    monkeypatch.setitem(launcher.__globals__, "HTTPServer", StubServer)
+    monkeypatch.setattr(subprocess, "run", run)
+    options = ["--host-adb", "--max-workers", str(worker_limit)]
+    for serial in serials:
+        options.extend(["--serial", serial])
+    launcher(options)
+    assert len(launched) == worker_limit
+
+
 def test_port_in_use_suggests_override(launcher, monkeypatch, capsys):
     server = Mock(side_effect=OSError(errno.EADDRINUSE, "Address already in use"))
     monkeypatch.setitem(launcher.__globals__, "HTTPServer", server)

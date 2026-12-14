@@ -190,8 +190,25 @@ a quarantine reason.
 
 Bead `mtd-o6v` tracks implementation of this request.
 
-One DLL listener per host accepts requests for its attached phones. `mmd` sends
-`POST /start` with an `application/json` body.
+For the single-pool pilot, copy [the config example](../config/mmd.yml) to
+`config/mmd.local.yml` and enable `device_serials` with the eligible phones'
+USB serials. The local file is Git-ignored. Start one DLL on the host with
+`--serial` for each attached lab phone and `--max-workers 8` when all eight
+phones are enrolled. Use `--host-adb` on Mac, where DLL allocates a consecutive
+range of ports starting at `--relay-port`, and direct USB on native Ubuntu.
+Stop the single-phone launcher before switching to the shared listener.
+Run `mmd --config config/mmd.local.yml --once --dry-run` to verify inventory and
+available slots before enabling launches. Keep `post: []` for non-reboot tests.
+
+The single-pool launcher builds a separate worker configuration and signing
+volume for each phone from the host's existing worker credentials. For this
+local path, `mmd` sends the pool, selected phone serial, and requested
+post-job actions to `POST /start`. The shared listener reports
+`available_worker_slots` beside the phone inventory. `mmd` bounds starts using
+pending demand, ready roster phones, and those host slots.
+
+The proposed fleet request adds a launch ID and per-launch worker credentials.
+It uses an `application/json` body.
 
 ```json
 {
@@ -212,8 +229,8 @@ checks that the phone is local, ready, and unreserved and that the host has a
 slot. Reuse the same `launch_id` on retries so DLL can return the recorded
 outcome. DLL holds the phone's reservation through the job, reboot, and recovery.
 
-`mmd` supplies the Taskcluster worker credentials with each launch, following
-the LambdaTest and BitBar model. DLL writes them to the temporary Generic
+For fleet launches, `mmd` supplies Taskcluster worker credentials with each
+launch, following the LambdaTest and BitBar model. DLL writes them to the temporary Generic
 Worker config for that launch and keeps them out of logs and durable launch
 records. Requests between hosts use verified HTTPS.
 

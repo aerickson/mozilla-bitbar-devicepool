@@ -6,6 +6,7 @@
 
 import argparse
 import logging
+import re
 import time
 from http import HTTPStatus
 from pathlib import Path
@@ -37,10 +38,19 @@ def load_config(path):
         raise ValueError("pools must be a nonempty mapping")
 
     for pool, settings in pools.items():
-        if not isinstance(settings, dict) or settings.keys() - {"launch_url", "post"}:
-            raise ValueError(f"{pool}: expected a mapping with optional launch_url and post")
+        if not isinstance(settings, dict) or settings.keys() - {"launch_url", "post", "device_serials"}:
+            raise ValueError(f"{pool}: expected a mapping with optional launch_url, post, and device_serials")
         if "post" in settings and settings["post"] not in ([], ["reboot"]):
             raise ValueError(f"{pool}: post must be [] or [reboot]")
+        if "device_serials" in settings:
+            serials = settings["device_serials"]
+            if (
+                not isinstance(serials, list)
+                or not serials
+                or any(not isinstance(serial, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", serial) for serial in serials)
+                or len(set(serials)) != len(serials)
+            ):
+                raise ValueError(f"{pool}: device_serials must be a nonempty list of unique USB serials")
     return config.get("poll_interval_seconds", DEFAULT_INTERVAL), pools
 
 
@@ -63,7 +73,7 @@ def validate_pools(pools):
         launch_urls.add(launch_url)
 
 
-def launcher_has_ready_device(pool, launch_url):
+def launcher_inventory(launch_url):
     launcher = urlsplit(launch_url)
     status_url = urlunsplit((launcher.scheme, launcher.netloc, "/v1/devices", "", ""))
     response = requests.get(status_url, timeout=DEVICE_STATUS_TIMEOUT, allow_redirects=False)
@@ -76,16 +86,15 @@ def launcher_has_ready_device(pool, launch_url):
         not isinstance(device, dict)
         or not isinstance(device.get("serial"), str)
         or not device["serial"]
-        or "pool" not in device
-        or not isinstance(device["pool"], (str, type(None)))
+        or not isinstance(device.get("pool"), (str, type(None)))
         or not isinstance(device.get("state"), str)
         for device in devices
     ):
         raise ValueError("launcher returned an invalid device inventory")
-    return any(device["pool"] == pool and device["state"] == "ready" for device in devices)
+    return devices, payload.get("available_worker_slots")
 
 
-def poll_once(client, pool, launch_url, post=None, *, dry_run=False):
+def poll_once(client, pool, launch_url, post=None, *, dry_run=False, device_serials=None):
     """Check the pool and report whether this polling cycle succeeded."""
     provisioner, worker_type = pool.split("/")
     try:
@@ -105,20 +114,48 @@ def poll_once(client, pool, launch_url, post=None, *, dry_run=False):
         return True
 
     try:
-        ready = launcher_has_ready_device(pool, launch_url)
+        devices, worker_slots = launcher_inventory(launch_url)
+        if device_serials is None:
+            if any("pool" not in device for device in devices):
+                raise ValueError("launcher returned an invalid device inventory")
+            ready = any(device["pool"] == pool and device["state"] == "ready" for device in devices)
+        else:
+            if type(worker_slots) is not int or worker_slots < 0:
+                raise ValueError("launcher did not report available worker slots for this roster")
+            states = {device["serial"]: device["state"] for device in devices}
+            if len(states) != len(devices):
+                raise ValueError("launcher returned duplicate device serials")
+            ready_serials = [serial for serial in device_serials if states.get(serial) == "ready"]
+            launches = ready_serials[: min(pending, worker_slots)]
+            ready = bool(ready_serials)
     except (requests.RequestException, ValueError) as exc:
         logger.error("%s: device state check failed: %s", pool, exc)
         return False
     if not ready:
         logger.info("%s: %d pending tasks; no ready phones, waiting", pool, pending)
         return True
+    if device_serials is not None:
+        logger.info("%s: %d ready roster phones; %d available worker slots", pool, len(ready_serials), worker_slots)
+        if dry_run:
+            logger.info("%s: would request %d worker launches", pool, len(launches))
+            return True
+        succeeded = True
+        for serial in launches:
+            payload = {"post": post or [], "pool": pool, "device_serial": serial}
+            if not request_launch(pool, pending, launch_url, payload):
+                succeeded = False
+        return succeeded
     if dry_run:
         decision = "would request a worker launch" if pending else "no launch needed"
         logger.info("%s: %d pending tasks; ready phone; %s", pool, pending, decision)
         return True
 
+    return request_launch(pool, pending, launch_url, None if post is None else {"post": post})
+
+
+def request_launch(pool, pending, launch_url, payload):
     try:
-        request = {} if post is None else {"json": {"post": post}}
+        request = {} if payload is None else {"json": payload}
         response = requests.post(launch_url, timeout=LAUNCH_TIMEOUT, allow_redirects=False, **request)
     except requests.RequestException as exc:
         logger.error("%s: launcher request failed: %s", pool, exc)
@@ -177,7 +214,14 @@ def main(argv=None):
         while True:
             success = True
             for pool, settings in pools.items():
-                if not poll_once(client, pool, settings.get("launch_url"), settings.get("post"), dry_run=args.dry_run):
+                if not poll_once(
+                    client,
+                    pool,
+                    settings.get("launch_url"),
+                    settings.get("post"),
+                    dry_run=args.dry_run,
+                    device_serials=settings.get("device_serials"),
+                ):
                     success = False
             if args.once:
                 return 0 if success else 1

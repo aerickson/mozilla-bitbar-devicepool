@@ -119,6 +119,29 @@ def test_default_pool_launches_with_configured_post_policy(services, options, la
     post.assert_called_once_with(launch_url, timeout=mmd.LAUNCH_TIMEOUT, allow_redirects=False, json={"post": []})
 
 
+@pytest.mark.parametrize(("worker_slots", "expected"), [(8, 8), (2, 2), (0, 0)])
+def test_shared_launcher_uses_roster_and_host_capacity(services, tmp_path, worker_slots, expected):
+    client, post = services
+    client.get_pending_tasks.return_value = 8
+    post.return_value.status_code = 202
+    serials = [f"USB{number}" for number in range(8)]
+    mmd.requests.get.return_value.json.return_value = {
+        "available_worker_slots": worker_slots,
+        "devices": [{"serial": serial, "state": "ready"} for serial in ["OUTSIDE_ROSTER", *serials]],
+    }
+    config = tmp_path / "mmd.yml"
+    config.write_text(
+        f"pools:\n  {mmd.DEFAULT_POOL}:\n    launch_url: {LAUNCH_URL}\n    post: []\n"
+        f"    device_serials: [{', '.join(serials)}]\n",
+        encoding="utf-8",
+    )
+
+    assert mmd.main(["--config", str(config), "--once"]) == 0
+    assert [call.kwargs["json"] for call in post.call_args_list] == [
+        {"post": [], "pool": mmd.DEFAULT_POOL, "device_serial": serial} for serial in serials[:expected]
+    ]
+
+
 @pytest.mark.parametrize("policy", ["reboot", "null", "[reboot, reboot]", "[adb shell reboot]"])
 def test_invalid_post_policy_is_rejected(services, tmp_path, capsys, policy):
     client, post = services

@@ -14,8 +14,8 @@ avoid adding radio load to the office network.
 
 ## Next milestone
 
-Bring up one Ubuntu lab host with eight usable Android phones and an initial
-host-wide limit of two concurrent workers. Use one DLL listener for the host.
+Bring up one Ubuntu lab host with eight Android phones running Firefox CI jobs
+at the same time, with one worker per phone and one DLL listener for the host.
 
 1. Validate one phone on native Ubuntu (`mtd-s7v`, `mtd-q5f`). Run two Firefox
    CI canaries on the same phone. Verify direct USB, container-owned ADB, public
@@ -24,11 +24,11 @@ host-wide limit of two concurrent workers. Use one DLL listener for the host.
    `mtd-915`). Queue three canaries. Two should overlap on distinct workers,
    and the third should wait for a free slot. Reboot one phone after its job
    exits while the other phone's task continues.
-3. Enroll all eight phones and run a canary on each. Verify that DLL recovers
-   reservations after a restart and can keep scheduling healthy phones while
-   an offline or quarantined phone is withheld. Run a representative Firefox
-   Android workload and measure USB contention, host CPU load, and Raptor
-   timing before raising the concurrency limit.
+3. Enroll all eight phones and verify that eight Firefox CI jobs overlap and
+   complete on distinct workers. Verify that DLL recovers reservations after a
+   restart and can keep scheduling healthy phones while an offline or
+   quarantined phone is withheld. Run a representative Firefox Android workload
+   at full occupancy and measure USB contention, host CPU load, and Raptor timing.
 
 Multi-host dispatch follows the single-host pilot.
 
@@ -280,9 +280,10 @@ task routing for the Ubuntu pilot before rollout.
    inventory maps each phone's hardware serial to a stable Taskcluster worker ID
    and pool. Confirm the standalone worker credential setup with Firefox CI.
 2. Run the manager and launcher on the same host. In each poll, count workers
-   already starting or waiting for a claim against pending demand. Cap starts
-   by the number of ready phones and the host concurrency limit. Pending counts
-   can lag and a worker may start after the queue clears, so bound its idle wait.
+   already starting or waiting for a claim against pending demand. When demand
+   remains, start up to one worker per ready, unreserved phone eligible for the
+   pool. Pending counts can lag and a worker may start after the queue clears,
+   so bound its idle wait.
 3. Reserve the phone before calling Docker. Start a fresh container for one task
    with only that phone's USB device passed through and an ADB server inside the
    container. The host service holds Docker access. Resolve the current USB node
@@ -419,8 +420,7 @@ phone until it recovers and that the other task continues.
 
 The office tower is intended to hold a diverse Android inventory for occasional
 tests. Track model, Android version, hardware serial, and physical USB slot.
-Each request needs a matching available phone. Keep attached capacity and the
-active-test limit as separate settings.
+Each request needs a matching available phone.
 
 Use several externally powered hubs on separate upstream ports, keep some
 direct ports available, and map the real topology with `lsusb -t`. The Galaxy A55
@@ -431,11 +431,10 @@ contention.
 [Samsung A55 specs](https://www.samsung.com/uk/smartphones/galaxy-a/galaxy-a55-5g-awesome-iceblue-128gb-sm-a556blbaeub/) ·
 [USB hub architecture](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-faq--introductory-level)
 
-The pilot target is eight attached phones and at most two active workers.
-For later Dell tower sizing, evaluate 16–24 attached phones and four active
-one-off tests. Use a single-phone Raptor run as the baseline when measuring
-the impact of a second active phone. Mozilla previously reported seven to eight
-phones per BitBar host and observed host CPU contention during Browsertime runs.
+Use single-phone Raptor runs as the baseline for two- and eight-phone runs.
+Mozilla previously reported seven to eight phones per BitBar host and observed
+host CPU contention during Browsertime runs. For later Dell tower sizing,
+evaluate 16–24 attached phones using the pilot measurements.
 [BitBar capacity and host contention](https://bugzilla.mozilla.org/show_bug.cgi?id=1814835)
 
 ## Phone networking over USB
@@ -663,13 +662,15 @@ if host certificate provisioning and rotation are already available.
   checks readiness before the next worker claims a task. Keep Wi-Fi and mobile
   data off on both phones. Separately, verify that unexpected USB loss follows
   Taskcluster's infrastructure failure path and leaves the other task running.
-- With eight phones enrolled, run a canary on each. Restart DLL while a phone
-  is reserved and verify that it recovers the reservation without double-booking
-  the phone. Verify that an offline or quarantined phone stays out of scheduling
-  while jobs continue on eligible phones.
-- Compare Raptor timing and variance with one and two active phones on the same
-  host. Use the results to set host concurrency and decide whether to adjust USB
-  topology or CPU allocation before expanding the pool.
+- With eight phones enrolled, verify that eight canaries overlap on distinct
+  workers and all complete. Restart DLL while a phone is reserved and verify
+  that it recovers the reservation without double-booking the phone. Verify
+  that an offline or quarantined phone stays out of scheduling while jobs
+  continue on eligible phones.
+- Run a representative Firefox Android workload with eight active phones.
+  Compare Raptor timing and variance at one, two, and eight active phones on
+  the same host. Use the results to identify any USB topology or CPU allocation
+  changes needed to sustain eight concurrent jobs.
 
 ## TODOs
 
@@ -690,9 +691,8 @@ These follow-ups are tracked here until they need their own beads.
 - **Validate the Firefox Android harness on Ubuntu.** Compare its bootstrap
   with the production worker and verify archive extraction and baseline-profile
   generation before running a standalone Raptor job.
-- **Measure host capacity and launch overhead.** Compare one- and two-phone
-  Raptor runs, measure USB transfer time, and record queue-to-claim latency
-  and idle-worker cost before raising concurrency or keeping workers warm.
+- **Measure host capacity and launch overhead.** Record USB transfer time,
+  host CPU load, queue-to-claim latency, and idle-worker cost during pilot runs.
 - **Audit and package Gnirehtet.** Review pinned source, reproduce the relay
   and APK builds, and sign the APK with a key we control before wider rollout.
 - **Add multi-host dispatch.** Implement outbound DLL check-ins, verified

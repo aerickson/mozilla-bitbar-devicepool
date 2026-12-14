@@ -17,30 +17,35 @@ class DeviceGroupReportLt:
         )  # ci_mode=True to avoid credentials check
         self.config_object.configure(config_path=self.config_path)
 
-    def show_report(self, verbose=False):
-        config_summary_dict = self.get_config_projects_and_device_types()
+    def get_report_dict(self):
+        pool_counts = {
+            project_name: len(devices)
+            for project_name, devices in self.config_object.config.get("device_groups", {}).items()
+            if devices is not None
+        }
+        return {
+            "pool_counts": pool_counts,
+            "device_counts": self.get_device_types(),
+            "total_devices": sum(pool_counts.values()),
+        }
 
+    def show_report(self, verbose=False):
         if verbose:
             print("config summary")
-            pprint.pprint(config_summary_dict)
+            pprint.pprint(self.get_config_projects_and_device_types())
 
-        output_dict = {}
-        for project_name, device_groups in self.config_object.config.get("device_groups", {}).items():
-            if device_groups is not None:
-                # Count devices in each project
-                device_count = len(device_groups)
-                output_dict[project_name] = device_count
+        report = self.get_report_dict()
 
         print("")
         print("pool summary")
-        pprint.pprint(output_dict, indent=2)
+        pprint.pprint(report["pool_counts"], indent=2)
 
         print("")
         print("device types")
-        pprint.pprint(self.get_device_types(), indent=2)
+        pprint.pprint(report["device_counts"], indent=2)
 
         print("")
-        print(f"total devices: {sum(output_dict.values())}")
+        print(f"total devices: {report['total_devices']}")
 
         # Add device types information if needed
         if verbose and hasattr(self, "status_object") and self.status_object:

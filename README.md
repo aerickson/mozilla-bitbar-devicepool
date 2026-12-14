@@ -7,6 +7,16 @@ This project enables the execution of Mozilla's [Taskcluster](https://taskcluste
 
 Currently supported vendors are [Bitbar](https://bitbar.com/) and [Lambdatest](https://www.lambdatest.com/).
 
+## Devicepool inventory
+
+See the configured pools and device counts for Bitbar, Bitbar v3, and LambdaTest in the
+[Devicepool inventory](https://mozilla-platform-ops.github.io/mozilla-bitbar-devicepool/).
+The page links to the source configs at the commit used to generate it.
+
+The **Publish devicepool inventory** workflow refreshes the site after relevant changes
+on `master` and supports manual runs from that branch. The repository's Pages source
+is **GitHub Actions**.
+
 ## GitHub Actions dependency lockfile
 
 Install the GitHub CLI extension with `gh extension install github/gh-actions-lock`.

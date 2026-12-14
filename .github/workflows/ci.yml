@@ -44,3 +44,7 @@ jobs:
       - name: Run device group report
         if: matrix.check == 'device-group-report'
         run: .ci_scripts/device_group_report.sh
+
+      - name: Build devicepool inventory
+        if: matrix.check == 'device-group-report'
+        run: poetry run python -m mozilla_bitbar_devicepool.device_inventory _site

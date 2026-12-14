@@ -16,6 +16,7 @@ avoid adding radio load to the office network.
 
 Bring up one Ubuntu lab host with eight Android phones running Firefox CI jobs
 at the same time, with one worker per phone and one DLL listener for the host.
+Set the pilot host's DLL worker limit to eight for the full-capacity run.
 
 1. Validate one phone on native Ubuntu (`mtd-s7v`, `mtd-q5f`). Run two Firefox
    CI canaries on the same phone. Verify direct USB, container-owned ADB, public
@@ -58,8 +59,9 @@ counts. With the shared launcher endpoint, DLL can choose any ready phone in the
 pool. A targeted request, including a dispatch based on multi-host inventory,
 can name a specific phone.
 
-**DLL controls access to the phone.** It reserves the phone, starts the
-container, and holds the reservation through cleanup and recovery.
+**DLL controls phone reservations and host capacity.** It enforces the
+worker limit in the host's local configuration across all pools, starts the
+container, and holds the phone reservation through cleanup and recovery.
 
 **The worker wrapper prepares and recovers Android.** It starts ADB and
 Gnirehtet, verifies phone networking, and starts Generic Worker. The proposed
@@ -173,6 +175,10 @@ state check fails. DLL still reserves the device at launch time because its
 state can change between requests. Reuse the snapshot in future multi-host
 check-ins.
 
+Have DLL report its available worker slots alongside phone readiness. `mmd`
+uses both to size requests for each host. A launch still needs an eligible
+phone and a worker slot when DLL handles the request.
+
 Add Taskcluster quarantine support to `mmd` using the existing per-pool
 quarantine lookup. Match quarantined worker IDs to device serials and omit
 those phones from eligible capacity. If DLL can choose among several phones,
@@ -280,16 +286,18 @@ task routing for the Ubuntu pilot before rollout.
    inventory maps each phone's hardware serial to a stable Taskcluster worker ID
    and pool. Confirm the standalone worker credential setup with Firefox CI.
 2. Run the manager and launcher on the same host. In each poll, count workers
-   already starting or waiting for a claim against pending demand. When demand
-   remains, start up to one worker per ready, unreserved phone eligible for the
-   pool. Pending counts can lag and a worker may start after the queue clears,
-   so bound its idle wait.
-3. Reserve the phone before calling Docker. Start a fresh container for one task
-   with only that phone's USB device passed through and an ADB server inside the
-   container. The host service holds Docker access. Resolve the current USB node
-   from the phone's identity before launch since the node can change on reconnect.
-   Bring up USB networking and check connectivity from Android before starting
-   Generic Worker.
+   already starting or waiting for a claim against pending demand. Bound new
+   requests by both eligible ready phones and the available slots DLL reports.
+   Pending counts can lag and a worker may start after the queue clears, so
+   bound its idle wait.
+3. Reserve the phone and a host worker slot atomically before calling Docker.
+   Count starting and running workers against the host limit across all pools.
+   Release the worker slot if launch fails or the container exits. Start a fresh
+   container for one task with only that phone's USB device passed through and
+   an ADB server inside the container. The host service holds Docker access.
+   Resolve the current USB node by serial before launch because the node can
+   change on reconnect. Bring up USB networking and check connectivity from
+   Android before starting Generic Worker.
 4. After the worker exits, collect its startup and exit logs and keep the phone
    reserved through cleanup and reboot. Wait for Android to finish booting and
    for ADB to reconnect before offering the phone again. Quarantine a device
@@ -421,6 +429,12 @@ phone until it recovers and that the other task continues.
 The office tower is intended to hold a diverse Android inventory for occasional
 tests. Track model, Android version, hardware serial, and physical USB slot.
 Each request needs a matching available phone.
+
+Set the maximum number of concurrent workers in each host's local DLL
+configuration. Choose the limit using measurements of CPU headroom, USB bus
+contention, and the topology of onboard controllers, hubs, and PCIe USB cards
+under the workloads that host will run. A host can have more eligible phones
+than worker slots.
 
 Use several externally powered hubs on separate upstream ports, keep some
 direct ports available, and map the real topology with `lsusb -t`. The Galaxy A55
@@ -587,13 +601,14 @@ meaningful launch latency.
 
 | Direction | Contents |
 | --- | --- |
-| Agent → manager | Current phone IDs, readiness and pool assignments, plus launch IDs and their status. The check-in also serves as the heartbeat. |
+| Agent → manager | Current phone IDs, readiness and pool assignments, available worker slots, plus launch IDs and their status. The check-in also serves as the heartbeat. |
 | Manager → agent | Zero or more `start` instructions with the shared launcher request fields and an expiry. The reply also acknowledges reported launch results. |
 
 Retry delivery with the same launch ID until the agent reports it or the request
 expires. The agent records the reservation durably before starting Docker and
 returns the recorded outcome on duplicate delivery. It rejects expired starts,
-pool mismatches, and starts for phones it no longer considers ready. Terminal
+pool mismatches, starts for phones it no longer considers ready, and new
+launches when the host has no worker slots available. Terminal
 results are reported until the manager acknowledges them. Docker labels let the
 agent reconcile launches after a crash between reserving a phone and recording
 the container state.
@@ -662,11 +677,13 @@ if host certificate provisioning and rotation are already available.
   checks readiness before the next worker claims a task. Keep Wi-Fi and mobile
   data off on both phones. Separately, verify that unexpected USB loss follows
   Taskcluster's infrastructure failure path and leaves the other task running.
-- With eight phones enrolled, verify that eight canaries overlap on distinct
-  workers and all complete. Restart DLL while a phone is reserved and verify
-  that it recovers the reservation without double-booking the phone. Verify
-  that an offline or quarantined phone stays out of scheduling while jobs
-  continue on eligible phones.
+- Configure a worker limit below the number of eligible phones and verify that
+  simultaneous requests across pools cannot exceed it. Then set the pilot
+  host's limit to eight and verify that eight canaries overlap on distinct
+  workers and all complete. Restart DLL while a worker is running and verify
+  that it counts the existing worker and restores the phone reservation before
+  accepting launches. Verify that an offline or quarantined phone stays out of
+  scheduling while jobs continue on eligible phones.
 - Run a representative Firefox Android workload with eight active phones.
   Compare Raptor timing and variance at one, two, and eight active phones on
   the same host. Use the results to identify any USB topology or CPU allocation

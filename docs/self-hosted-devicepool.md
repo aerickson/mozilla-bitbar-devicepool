@@ -12,6 +12,26 @@ The office pilot will use an Ubuntu host connected over Ethernet. The host
 shares that connection with the test phones over USB, with phone Wi-Fi off to
 avoid adding radio load to the office network.
 
+## Next milestone
+
+Bring up one Ubuntu lab host with eight usable Android phones and an initial
+host-wide limit of two concurrent workers. Use one DLL listener for the host.
+
+1. Validate one phone on native Ubuntu (`mtd-s7v`, `mtd-q5f`). Run two Firefox
+   CI canaries on the same phone. Verify direct USB, container-owned ADB, public
+   HTTPS with the phone's radios off, and unattended recovery between jobs.
+2. Validate two concurrent phones behind one DLL listener (`mtd-o6v`,
+   `mtd-915`). Queue three canaries. Two should overlap on distinct workers,
+   and the third should wait for a free slot. Reboot one phone after its job
+   exits while the other phone's task continues.
+3. Enroll all eight phones and run a canary on each. Verify that DLL recovers
+   reservations after a restart and can keep scheduling healthy phones while
+   an offline or quarantined phone is withheld. Run a representative Firefox
+   Android workload and measure USB contention, host CPU load, and Raptor
+   timing before raising the concurrency limit.
+
+Multi-host dispatch follows the single-host pilot.
+
 ## Single-host status
 
 The Mac PoC completed real Firefox CI tasks using a USB-connected Pixel 7,
@@ -30,11 +50,6 @@ engineering judgment rather than measured effort or Ubuntu completion.
 | **Implemented, awaiting Ubuntu validation** | **15%** | The launcher has a direct USB mode that resolves the phone's current device node by serial and passes it through to the container. A fixture verified lookup after the node number changes. On Ubuntu, verify that the container's own ADB server reaches `device` state, that the phone can reach a public HTTPS endpoint with its radios off, and that unplugging and reconnecting the phone works on the next start. |
 | **Known work for an unattended host** | **20%** | Add reboot and cleanup after each task, hold the reservation until the phone recovers, recover reservations after a launcher restart, and quarantine phones that fail recovery with a visible reason. The worker already checks ADB and phone-side networking before claiming work. |
 | **Operational unknowns** | **10%** | Measure how reliably ADB and reverse tethering recover after a reboot. Run two phones at once to find out whether shared USB or host resources affect recovery or Raptor measurements. |
-
-Start with one phone on Ubuntu. Verify direct USB and public HTTPS, then run one
-real Taskcluster task. Verify cleanup and run a second task on the same phone.
-After that, test two phones concurrently on the same host. Multi-host dispatch
-can wait until the single-host lifecycle works.
 
 ## Who dispatches what
 
@@ -287,29 +302,25 @@ connect a Treeherder result to the host's USB and container events.
 ### Reboot between jobs
 
 The pool's `post` list selects any reboot DLL should perform after the task.
-Use an empty list when the Taskcluster task or harness owns reboot timing.
-DLL owns the reservation and checks readiness before returning the phone to
-the pool. A task that continues after reboot must wait for ADB and Android
-boot and restore any phone networking it still needs. On Ubuntu, a reboot
-can change the USB node assigned to the running container. Verify mid-task
-reconnect on direct USB before relying on it.
+Use an empty list when the task or harness requests reboot as its final
+device action. Mid-task reboot and resume are outside the pilot scope.
 
-Bead `mtd-q5f` tracks task-initiated reboots. Test a reboot during a task and
-verify that the same task can reconnect and finish. For a reboot initiated
-at task exit, validate that DLL holds the reservation through the disconnect
-and boot. The next worker starts its own relay and checks phone networking
-before claiming work.
+DLL holds the reservation through disconnect, boot, and Android user unlock.
+On Ubuntu, resolve the phone's current USB node by serial for the next
+container. That worker starts its own relay and checks phone networking before
+claiming work. Bead `mtd-q5f` tracks Ubuntu validation of the task-exit reboot.
 
 In the Mac canary, the task issued the reboot as its final device action and
 reported completion. `mmd` held the queued follow-up through the phone going
 offline and the transient status failure. After the phone became ready, the
 follow-up reported a different boot ID and passed with airplane mode on and
-Wi-Fi off. The mid-task canary reconnected to ADB after the reboot, but
-Gnirehtet could not restart while Android reported `RUNNING_LOCKED`. Repeat
-on an unattended fleet setup and on native Ubuntu before relying on mid-task
-recovery.
+Wi-Fi off.
 [Task-exit reboot](https://firefox-ci-tc.services.mozilla.com/tasks/F3XwP2AmRwqdDNE6i1hk1g) ·
-[Follow-up task](https://firefox-ci-tc.services.mozilla.com/tasks/r2VH2Um-S_qpNhQ2ztWE_w) ·
+[Follow-up task](https://firefox-ci-tc.services.mozilla.com/tasks/r2VH2Um-S_qpNhQ2ztWE_w)
+
+A separate Mac probe showed that ADB can reconnect while Android still reports
+`RUNNING_LOCKED` and Gnirehtet cannot start. That result informs DLL's
+first-unlock readiness check between jobs.
 [Mid-task reboot probe](https://firefox-ci-tc.services.mozilla.com/tasks/rrvVxcmIQB2MsxH2pZIQ8g)
 
 Bead `mtd-zfa` tracks single-phone reboot recovery. In the manual Mac test,
@@ -402,8 +413,9 @@ unverified.
 Bead `mtd-915` tracks two-phone scheduling and isolated reboot recovery after
 the single-phone test. Start with two phones in one pool on the same host.
 Queue three canaries and verify that two overlap on separate phones and the
-third waits for a free slot. Reboot one phone while the other is running and
-check that DLL withholds only the rebooting phone until it recovers.
+third waits for a free slot. Reboot one phone after its job exits while the
+other phone is still running a task. Check that DLL withholds the rebooting
+phone until it recovers and that the other task continues.
 
 The office tower is intended to hold a diverse Android inventory for occasional
 tests. Track model, Android version, hardware serial, and physical USB slot.
@@ -419,11 +431,11 @@ contention.
 [Samsung A55 specs](https://www.samsung.com/uk/smartphones/galaxy-a/galaxy-a55-5g-awesome-iceblue-128gb-sm-a556blbaeub/) ·
 [USB hub architecture](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-faq--introductory-level)
 
-Treat 16–24 attached phones and four active one-off tests as sizing targets to
-validate on the Dell tower. Try eight concurrent tests once four are stable.
-For Raptor, compare one and two phones against the single-phone baseline before
-raising concurrency. Mozilla previously reported seven to eight phones per
-BitBar host and observed host CPU contention during Browsertime runs.
+The pilot target is eight attached phones and at most two active workers.
+For later Dell tower sizing, evaluate 16–24 attached phones and four active
+one-off tests. Use a single-phone Raptor run as the baseline when measuring
+the impact of a second active phone. Mozilla previously reported seven to eight
+phones per BitBar host and observed host CPU contention during Browsertime runs.
 [BitBar capacity and host contention](https://bugzilla.mozilla.org/show_bug.cgi?id=1814835)
 
 ## Phone networking over USB
@@ -645,15 +657,16 @@ if host certificate provisioning and rotation are already available.
 - After the first task, verify that cleanup and reboot complete automatically,
   then run a second task on the same phone. Compare kernel boot IDs to verify
   the reboot and confirm USB networking returns before the second task is claimed.
-- Run two phones concurrently. Reboot or unplug one during a task and verify
-  that the other task keeps running, the affected run follows the Taskcluster
-  infrastructure failure path, and the affected phone regains USB network access
-  before its next worker claims a task. Keep Wi-Fi and mobile data off on both
-  phones throughout this test.
-- Restart the manager while a worker runs. Verify that it discovers the existing
-  container and cannot double-book the phone. On two hosts, also retry a start
-  after dropping the check-in reply. Confirm that a revoked token cannot check
-  in and that one host's token cannot report inventory for another host.
+- Queue three canaries with two eligible phones. Verify two run on distinct
+  workers and the third waits. Reboot one phone after its job exits while the
+  other task continues. Verify that DLL withholds the rebooting phone and
+  checks readiness before the next worker claims a task. Keep Wi-Fi and mobile
+  data off on both phones. Separately, verify that unexpected USB loss follows
+  Taskcluster's infrastructure failure path and leaves the other task running.
+- With eight phones enrolled, run a canary on each. Restart DLL while a phone
+  is reserved and verify that it recovers the reservation without double-booking
+  the phone. Verify that an offline or quarantined phone stays out of scheduling
+  while jobs continue on eligible phones.
 - Compare Raptor timing and variance with one and two active phones on the same
   host. Use the results to set host concurrency and decide whether to adjust USB
   topology or CPU allocation before expanding the pool.
@@ -684,4 +697,5 @@ These follow-ups are tracked here until they need their own beads.
   and APK builds, and sign the APK with a key we control before wider rollout.
 - **Add multi-host dispatch.** Implement outbound DLL check-ins, verified
   HTTPS, per-host tokens, and retry handling once the single-host lifecycle
-  works.
+  works. Test retrying a start after dropping the check-in reply, rejecting a
+  revoked token, and rejecting inventory reported by another host's token.

@@ -13,7 +13,7 @@ projects:
     taskcluster_provisioner_id: proj-autophone
     additional_parameters:
       bitbar_cloud_url: https://mozilla-v3.bitbar.com
-      DOCKER_IMAGE_VERSION: 20250304T123621
+      DOCKER_IMAGE_VERSION: 20261210T003727
       TC_WORKER_CONF: gecko-t-ap
   # generic-worker
   # mozilla-gw-unittest-p2:

@@ -35,10 +35,11 @@ Multi-host dispatch follows the single-host pilot.
 
 ## Single-host status
 
-The Mac PoC completed real Firefox CI tasks using a USB-connected Pixel 7,
-including three consecutive jobs on the same phone. The main Ubuntu validation
-is whether a worker can own the USB connection directly and recover the phone
-for the next job.
+The Mac PoC completed three consecutive Firefox CI jobs on one USB-connected
+Pixel 7, then ran two canaries concurrently on a Pixel 7 and a Pixel 10 Pro
+using separate launchers and relays. The main Ubuntu validation is whether a
+worker can own the USB connection directly and recover the phone for the next
+job.
 
 These percentages are rough shares of the scope for an unattended Ubuntu host.
 They include existing capabilities and exclude multi-host dispatch. They reflect
@@ -420,8 +421,20 @@ unverified.
 
 ### Office device inventory and concurrency
 
+On December 14, 2026, two canaries in
+`proj-autophone/gecko-t-self-hosted-test-1` passed on the same Mac and
+overlapped for about 29 seconds. Each phone had a distinct Taskcluster worker ID
+and a temporary single-phone DLL instance with its own Docker container,
+signing volume, and Gnirehtet relay port. Both relay logs recorded a connected
+client, and both canaries verified ADB properties and phone-side HTTP. Reboot
+was disabled and radio settings were left as configured. Both temporary VPN
+sessions ended after the test.
+[Pixel 7 canary](https://firefox-ci-tc.services.mozilla.com/tasks/L905VIpeSuiaSTYUfWilqA) ·
+[Pixel 10 Pro canary](https://firefox-ci-tc.services.mozilla.com/tasks/NMKLYCg2TNaXDi_6f83gfg)
+
 Bead `mtd-915` tracks two-phone scheduling and isolated reboot recovery after
-the single-phone test. Start with two phones in one pool on the same host.
+the single-phone test. Run the next concurrency check behind one DLL listener
+with two phones in one pool on the same host.
 Queue three canaries and verify that two overlap on separate phones and the
 third waits for a free slot. Reboot one phone after its job exits while the
 other phone is still running a task. Check that DLL withholds the rebooting

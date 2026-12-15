@@ -21,10 +21,11 @@ Set the pilot host's DLL worker limit to eight for the full-capacity run.
 1. Validate one phone on native Ubuntu (`mtd-s7v`, `mtd-q5f`). Run two Firefox
    CI canaries on the same phone. Verify direct USB, container-owned ADB, public
    HTTPS with the phone's radios off, and unattended recovery between jobs.
-2. Validate two concurrent phones behind one DLL listener (`mtd-o6v`,
-   `mtd-915`). Queue three canaries. Two should overlap on distinct workers,
-   and the third should wait for a free slot. Reboot one phone after its job
-   exits while the other phone's task continues.
+2. Repeat the passing Mac shared-DLL scheduling test on Ubuntu
+   (`mtd-o6v`, `mtd-915`). Queue three canaries with two phones. Two should
+   overlap on distinct workers, and the third should wait for a free slot.
+   Reboot one lab phone after its job exits while the other phone's task
+   continues.
 3. Enroll all eight phones and verify that eight Firefox CI jobs overlap and
    complete on distinct workers. Verify that DLL recovers reservations after a
    restart and can keep scheduling healthy phones while an offline or
@@ -36,10 +37,10 @@ Multi-host dispatch follows the single-host pilot.
 ## Single-host status
 
 The Mac PoC completed three consecutive Firefox CI jobs on one USB-connected
-Pixel 7, then ran two canaries concurrently on a Pixel 7 and a Pixel 10 Pro
-using separate launchers and relays. The main Ubuntu validation is whether a
-worker can own the USB connection directly and recover the phone for the next
-job.
+Pixel 7, then passed a three-canary run through one DLL listener with a Pixel 7
+and Pixel 10 Pro. The first two jobs overlapped, and the third waited for a
+worker slot. The main Ubuntu validation is whether a worker can own the USB
+connection directly and recover the phone for the next job.
 
 These percentages are rough shares of the scope for an unattended Ubuntu host.
 They include existing capabilities and exclude multi-host dispatch. They reflect
@@ -240,8 +241,8 @@ The image pins Generic Worker 115.0.1, livelog, and the Taskcluster proxy. The
 container starts ADB and Gnirehtet, then waits for Android to receive the
 expected HTTP response from Firefox's connectivity endpoint. Once Android is
 online, the container runs `generic-worker run --config …` as the unprivileged
-`worker` user. Gnirehtet stays up for the task. The container stops the VPN
-session on exit. The Mac PoC can also reboot and recover the phone after a task
+`worker` user. Gnirehtet stays up for the task. The container requests VPN
+shutdown on exit. The Mac PoC can also reboot and recover the phone after a task
 with `--reboot-after-task`. Direct USB recovery on Ubuntu still needs validation.
 
 The [Firefox CI worker client](https://github.com/mozilla-releng/fxci-config/pull/1468)
@@ -449,13 +450,25 @@ sessions ended after the test.
 [Pixel 7 canary](https://firefox-ci-tc.services.mozilla.com/tasks/L905VIpeSuiaSTYUfWilqA) ·
 [Pixel 10 Pro canary](https://firefox-ci-tc.services.mozilla.com/tasks/NMKLYCg2TNaXDi_6f83gfg)
 
-Bead `mtd-915` tracks two-phone scheduling and isolated reboot recovery after
-the single-phone test. Run the next concurrency check behind one DLL listener
-with two phones in one pool on the same host.
-Queue three canaries and verify that two overlap on separate phones and the
-third waits for a free slot. Reboot one phone after its job exits while the
-other phone is still running a task. Check that DLL withholds the rebooting
-phone until it recovers and that the other task continues.
+On December 15, 2026, `mmd` dispatched three canaries from the same pool
+through one DLL listener with `--max-workers 2` and `post: []`. The first two
+ran on separate phones with separate Gnirehtet relays and overlapped for 36.5
+seconds. The third stayed queued while both slots were occupied and passed
+on the Pixel 10 Pro after a slot opened. All three verified ADB properties
+and phone-side HTTP.
+[First Pixel 10 Pro canary](https://firefox-ci-tc.services.mozilla.com/tasks/fmJsr4I9SfCBoX4YNzEQIw) ·
+[Pixel 7 canary](https://firefox-ci-tc.services.mozilla.com/tasks/PcJGXNcoQhOh8Lh2vKRYlw) ·
+[Queued follow-up canary](https://firefox-ci-tc.services.mozilla.com/tasks/ICQ4X4MYRYihMYNcXoHERQ)
+
+After the test, Gnirehtet was still running on the Pixel 10 Pro. Stopping the
+app explicitly ended the lingering VPN service. Both phones' Gnirehtet
+services were confirmed stopped, and the test queue was empty. Verify
+automatic VPN shutdown during the pilot.
+
+Bead `mtd-915` tracks the remaining Ubuntu and reboot checks. Repeat the
+two-phone scheduling test on lab hardware, then reboot one phone after its
+job exits while the other phone's task continues. Verify DLL withholds the
+rebooting phone until it recovers.
 
 The office tower is intended to hold a diverse Android inventory for occasional
 tests. Track model, Android version, hardware serial, and physical USB slot.
@@ -720,6 +733,8 @@ if host certificate provisioning and rotation are already available.
   checks readiness before the next worker claims a task. Keep Wi-Fi and mobile
   data off on both phones. Separately, verify that unexpected USB loss follows
   Taskcluster's infrastructure failure path and leaves the other task running.
+- Verify that Gnirehtet stops on each phone after its worker exits, including
+  after back-to-back jobs.
 - Configure a worker limit below the number of eligible phones and verify that
   simultaneous requests across pools cannot exceed it. Then set the pilot
   host's limit to eight and verify that eight canaries overlap on distinct

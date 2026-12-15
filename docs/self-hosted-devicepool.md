@@ -32,7 +32,8 @@ Set the pilot host's DLL worker limit to eight for the full-capacity run.
    quarantined phone is withheld. Run a representative Firefox Android workload
    at full occupancy and measure USB contention, host CPU load, and Raptor timing.
 
-Multi-host dispatch follows the single-host pilot.
+After the Toronto pilot, bring a second host online and operate it remotely
+alongside Toronto. See [the second-host milestone](#remotely-operated-second-host).
 
 ## Single-host status
 
@@ -649,6 +650,40 @@ state for inventory and launch assignments.
   recovery. Generic Worker communicates directly with Taskcluster for task
   claims, logs, artifacts, and results.
 
+### Remotely operated second host
+
+After the Toronto single-host pilot, bring a second lab host online and run
+Firefox CI canaries on both hosts through the same Fleet API. A second office
+host is sufficient to prove remote operation. Plan for someone on site to
+connect or replace physical hardware when needed.
+
+- Enroll the host with its own identity. Verify that the agent receives
+  versioned configuration and reports the applied revision, phone readiness,
+  worker capacity, and health.
+- Drain the host remotely and let active jobs finish. Roll out a DLL update,
+  run a canary, and return the host to service. Exercise rollback and verify
+  that the DLL software and worker image can be rolled back independently.
+- Restart the host and verify that it checks in again, reconciles its phones
+  and reservations, and resumes taking work. When a problem needs someone on
+  site, identify the affected host and phone or USB port.
+
+### Volunteer-hosted lab kits
+
+A longer-term option is to ship willing employees a small managed host, such
+as a Mac mini, a set of Android phones, and a labeled USB harness. The host
+would check in over outbound HTTPS and receive configuration and updates from
+RelOps. Volunteers would connect power and Ethernet and help with occasional
+physical maintenance. RelOps would handle software updates, monitoring, and
+recovery. A hosting incentive could recognize volunteers for keeping the kit
+available during an agreed window.
+
+If we try a volunteer-hosted kit, start with one after the second-host
+milestone. Compare uptime, support time, and cost per healthy device-hour
+with the office lab, including hardware, shipping, spares, and operator time.
+Start with general Android CI and measure host-to-host variability before
+using the kits for Raptor comparisons. Use the results to decide whether
+to expand and what hardware to ship.
+
 ### Proposed wire protocol
 
 Start with one JSON endpoint, `POST /v1/check-in`, called at a short interval with
@@ -770,8 +805,7 @@ These follow-ups are tracked here until they need their own beads.
   host CPU load, queue-to-claim latency, and idle-worker cost during pilot runs.
 - **Audit and package Gnirehtet.** Review pinned source, reproduce the relay
   and APK builds, and sign the APK with a key we control before wider rollout.
-- **Add multi-host dispatch.** Implement Fleet API placement and operational
-  controls, outbound DLL check-ins, per-host tokens, and retry handling once
-  the single-host lifecycle works. Test retrying a start after dropping the
-  check-in reply, rejecting a revoked token, and rejecting inventory reported
-  by another host's token.
+- **Bring a second host online.** Implement Fleet API placement and remote
+  operations once the Toronto pilot works. Test retrying a start after
+  dropping the check-in reply, rejecting a revoked token, and rejecting
+  inventory reported by another host's token.

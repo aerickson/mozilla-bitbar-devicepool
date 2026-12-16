@@ -78,24 +78,9 @@ mld --debug
 
 ### Environment Variables
 
-We need to set the following variables. For the Mozilla deployment, this env var file is stored in 1Password.
-
-```bash
-# to be able to find the hyperexecute bin in `.`
-export PATH=".:$PATH"
-
-# do not use your email, use the short username
-#   - known LT issue
-export LT_USERNAME=
-export LT_ACCESS_KEY=
-
-# taskcluster client credentials
-export gecko_t_lambda_alpha_a55=
-export gecko_t_lambda_perf_a55=
-
-# sentry creds
-export SENTRY_DSN=
-```
+For a new setup, copy [lt_env.sh.example](lt_env.sh.example) to a private
+`lt_env.sh` and fill in the credentials. The Mozilla deployment env file
+is stored in 1Password.
 
 ### getting the hyperexecute binary
 

@@ -1,0 +1,20 @@
+poll_interval_seconds: 30
+pools:
+  proj-autophone/gecko-t-self-hosted-test-1:
+    # Run mmd --debug (or --dry-run) to check readiness without launching.
+    launch_url: http://127.0.0.1:28480/start
+    # Enable on dedicated fleet phones that can recover without a first unlock.
+    # post: [reboot]
+    post: []
+    # To use a shared DLL, copy this config to mmd.local.yml and enable
+    # device_serials there with the lab USB serials. The first two entries show
+    # the phones used in the Mac smoke test. Set the host worker limit in DLL.
+    # device_serials:
+    #   - "<pixel-7-usb-serial>"
+    #   - "<pixel-10-pro-usb-serial>"
+    #   - "<lab-phone-3-usb-serial>"
+    #   - "<lab-phone-4-usb-serial>"
+    #   - "<lab-phone-5-usb-serial>"
+    #   - "<lab-phone-6-usb-serial>"
+    #   - "<lab-phone-7-usb-serial>"
+    #   - "<lab-phone-8-usb-serial>"

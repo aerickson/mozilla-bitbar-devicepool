@@ -1,0 +1,24 @@
+#!/bin/sh
+# Copy this to lt_env.sh, keep it private, and fill in the credentials from 1Password.
+
+# LambdaTest uses the short username.
+export LT_USERNAME=''
+export LT_ACCESS_KEY=''
+# Set this if hyperexecute is outside your PATH.
+# export PATH="/path/to/hyperexecute-directory:$PATH"
+
+# Optional Taskcluster credentials for monitoring queue demand.
+# export TC_CLIENT_ID=''
+# export TC_ACCESS_TOKEN=''
+
+# Taskcluster worker access tokens. Fill in the pools enabled in config/lambdatest.yml.
+export gecko_t_lambda_alpha_a55=''
+export gecko_t_lambda_perf_a55=''
+export gecko_t_lambda_perf_p9=''
+export gecko_t_lambda_stab=''
+export gecko_t_lambda_test_1=''
+export gecko_t_lambda_test_2=''
+export gecko_t_lambda_test_3=''
+
+# Optional Sentry reporting.
+# export SENTRY_DSN=''

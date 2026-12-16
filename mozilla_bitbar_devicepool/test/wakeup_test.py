@@ -145,8 +145,10 @@ def test_tui_manual_wake_targets_selected_pool(monkeypatch):
     window.getch.side_effect = [ord("w"), ord("y"), ord("q")]
     calls = []
 
-    def fake_main(args):
+    def fake_main(args, progress=None):
         calls.append(args)
+        if progress:
+            progress("alpha: checking workers...")
         print("alpha: 4 configured, 1 visible; pool activity=recent")
         if "--manual" in args:
             print("  submitted task1 mld-wakeup:alpha:batch:1")
@@ -163,6 +165,7 @@ def test_tui_manual_wake_targets_selected_pool(monkeypatch):
     drawn = [call.args[2] for call in window.addnstr.call_args_list if len(call.args) >= 3]
     assert sum("beta: 2 configured" in line for line in drawn) == 2
     assert any("1 task submitted for alpha; press r" in line for line in drawn)
+    assert any("alpha: checking workers..." in line for line in drawn)
 
 
 def test_noninteractive_interrupt_exits_cleanly(monkeypatch, capsys):

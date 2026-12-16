@@ -55,6 +55,21 @@ def run_tui(argv):
         pools = []
         selected = 0
         tracked_tasks = []
+        activity = "Loading pool activity..."
+
+        def show_activity(text):
+            nonlocal activity
+            activity = text
+            height, width = window.getmaxyx()
+            row = len(LOGO) + 2
+            if row < height and width > 1:
+                try:
+                    window.move(row, 0)
+                    window.clrtoeol()
+                    window.addnstr(row, 0, f"● {text}", width - 1, curses.A_BOLD)
+                    window.refresh()
+                except curses.error:
+                    pass
 
         def refresh(execute=False, manual_pool=None):
             nonlocal lines, pools, selected, tracked_tasks
@@ -66,9 +81,10 @@ def run_tui(argv):
                 command.extend(["--pool", manual_pool, "--manual"])
             for task_id in tracked_tasks:
                 command.extend(["--task-status", task_id])
+            show_activity(f"{'Submitting wake-up tasks' if execute else 'Refreshing pool activity'}...")
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                 try:
-                    code = _main(command)
+                    code = _main(command, progress=show_activity)
                 except SystemExit as exc:
                     code = exc.code
             result_lines = output.getvalue().splitlines()
@@ -80,6 +96,8 @@ def run_tui(argv):
                     submitted += 1
             if code:
                 result_lines.append("Some pools could not be checked; see errors above.")
+            finished = dt.datetime.now().astimezone().strftime("%H:%M:%S %Z")
+            show_activity(f"{'Finished with errors' if code else 'Updated'} at {finished}")
             if manual_pool:
                 lines = [*lines, "", f"Manual wake result: {manual_pool}", *result_lines]
             else:
@@ -101,8 +119,7 @@ def run_tui(argv):
             window.addnstr(
                 len(LOGO) + 1, 0, "Idle pools | arrows select  w wake  r refresh  q quit", width - 1, curses.A_BOLD
             )
-        if len(LOGO) + 3 < height and width > 1:
-            window.addnstr(len(LOGO) + 3, 0, "Loading Taskcluster pool activity... (Ctrl-C to quit)", width - 1)
+        show_activity("Loading pool activity... (Ctrl-C to quit)")
         window.refresh()
         refresh()
         while True:
@@ -121,7 +138,8 @@ def run_tui(argv):
                 draw(row, line, cyan)
             row = len(LOGO) + 1
             draw(row, "Idle pools | arrows select  w wake  e auto  r refresh  q quit", curses.A_BOLD)
-            available_rows = max(0, height - row - 3)
+            draw(row + 1, f"● {activity}", curses.A_BOLD)
+            available_rows = max(0, height - row - 4)
             for index, line in enumerate(lines[scroll : scroll + available_rows]):
                 attr = 0
                 if colors and ("would submit" in line or "submitted" in line):
@@ -132,7 +150,7 @@ def run_tui(argv):
                     attr = curses.color_pair(4) | curses.A_BOLD
                 if pools and line.startswith(f"{pools[selected][0]}: "):
                     attr |= curses.A_REVERSE
-                draw(row + index + 2, line, attr)
+                draw(row + index + 3, line, attr)
             draw(height - 1, message, curses.A_BOLD)
             window.refresh()
             key = window.getch()
@@ -210,10 +228,14 @@ def pages(method, queue_id):
     return items
 
 
-def inspect_pool(client, worker_type, now, pool_cutoff, phone_cutoff):
+def inspect_pool(client, worker_type, now, pool_cutoff, phone_cutoff, progress=None):
     """Return the current activity and any in-flight wake-up tasks."""
     queue_id = f"{PROVISIONER}/{worker_type}"
+    if progress:
+        progress("checking workers")
     workers = client.get_workers(PROVISIONER, worker_type)
+    if progress:
+        progress("checking pool activity")
     try:
         queue = client.tc_queue.getTaskQueue(queue_id)
     except TaskclusterFailure as exc:
@@ -223,6 +245,10 @@ def inspect_pool(client, worker_type, now, pool_cutoff, phone_cutoff):
     outstanding = []
     queued_work = 0
     for method in (client.tc_queue.listPendingTasks, client.tc_queue.listClaimedTasks):
+        if progress:
+            progress(
+                "checking pending tasks" if method == client.tc_queue.listPendingTasks else "checking running tasks"
+            )
         for item in pages(method, queue_id):
             queued_work += 1
             name = item.get("task", {}).get("metadata", {}).get("name", "")
@@ -271,7 +297,7 @@ def make_task(queue_id, name, owner, now, deadline_hours):
     }
 
 
-def _main(argv=None):
+def _main(argv=None, progress=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true", help="Actually submit tasks (default: dry run)")
@@ -326,12 +352,15 @@ def _main(argv=None):
             print(f"{name}: skipped (disabled, empty, or unconfigured)")
             continue
         try:
+            if progress:
+                progress(f"Checking {name}...")
             result = inspect_pool(
                 client,
                 worker_type,
                 now,
                 dt.timedelta(days=args.pool_idle_days),
                 dt.timedelta(hours=args.phone_idle_hours),
+                progress=(lambda step, name=name: progress(f"{name}: {step}...")) if progress else None,
             )
             configured_ids = set(devices)
             visible_ids = {worker.get("workerId") for worker in result["workers"]} & configured_ids
@@ -355,6 +384,8 @@ def _main(argv=None):
                 if args.execute:
                     batch = now.strftime("%Y%m%dT%H%M%SZ")
                     for index in range(len(devices)):
+                        if progress:
+                            progress(f"{name}: submitting task {index + 1} of {len(devices)}...")
                         task_id = taskcluster.slugId()
                         task_name = f"{NAME_PREFIX}{name}:{batch}:{index + 1}"
                         task = make_task(
@@ -369,6 +400,8 @@ def _main(argv=None):
         print("Tracked wake-up tasks:")
         for task_id in args.task_status:
             try:
+                if progress:
+                    progress(f"Checking task {task_id}...")
                 status = client.tc_queue.status(task_id)["status"]
                 runs = status.get("runs", [])
                 worker = runs[-1].get("workerId") if runs else None

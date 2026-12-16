@@ -2,4 +2,4 @@
 
 set -e
 
-uv run lt_pool_status --pool a55-perf "$@"
+uv run lt_pool_status --pool a55-perf --notify-daily "$@"

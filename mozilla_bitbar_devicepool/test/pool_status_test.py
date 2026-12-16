@@ -469,3 +469,17 @@ def test_pool_report_uses_simple_taskcluster_worker_status(capsys):
     assert "worker-device  busy      ok" in output
     assert "standalone" not in output
     assert "7m" in output
+
+
+def test_daily_warning_notification(monkeypatch, tmp_path):
+    from mozilla_bitbar_devicepool.lambdatest import pool_status
+
+    calls = []
+    monkeypatch.setattr(pool_status.sys, "platform", "darwin")
+    monkeypatch.setattr(pool_status, "default_observation_path", lambda: tmp_path / "observations.json")
+    monkeypatch.setattr(pool_status.subprocess, "run", lambda *args, **kwargs: calls.append(args))
+    report = {"pool": "a55-perf", "devices": [{"udid": "device-1", "severity": "warning"}]}
+    pool_status.notify_daily_warnings(report)
+    pool_status.notify_daily_warnings(report)
+    assert len(calls) == 1
+    assert "device-1" in calls[0][0][-2]

@@ -4,6 +4,7 @@ import argparse
 import datetime
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from collections import defaultdict
@@ -32,6 +33,38 @@ def default_observation_path():
     """Return the private, tool-specific cache path for device observations."""
     cache_root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     return cache_root / "mozilla-bitbar-devicepool" / "lt-pool-status" / "observations.json"
+
+
+def notify_daily_warnings(report):
+    """Show one macOS notification per local day when a pool has warnings."""
+    warnings = [device for device in report["devices"] if device["severity"] == "warning"]
+    if not warnings or sys.platform != "darwin":
+        return
+    state_path = default_observation_path().parent / f"notifications-{report['pool']}.txt"
+    today = datetime.date.today().isoformat()
+    try:
+        if state_path.exists() and state_path.read_text().strip() == today:
+            return
+        state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        message = f"{len(warnings)} problem device(s): " + ", ".join(d["udid"] for d in warnings)
+        subprocess.run(
+            [
+                "osascript",
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 1 of argv) with title (item 2 of argv)",
+                "-e",
+                "end run",
+                message,
+                f"{report['pool']} pool warnings",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        state_path.write_text(today + "\n")
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Could not send pool notification: {exc}", file=sys.stderr)
 
 
 def format_duration(duration):
@@ -320,6 +353,7 @@ def main():
         default=10,
         help="Suppress busy-without-job findings after a TC task this recent (default: 10)",
     )
+    parser.add_argument("--notify-daily", action="store_true", help="Send a daily macOS notification for warnings")
     parser.add_argument("--only-problems", action="store_true", help="Hide healthy rows")
     parser.add_argument(
         "--state-file",
@@ -405,6 +439,8 @@ def main():
             PROVISIONER_ID, config["projects"][args.pool]["TC_WORKER_TYPE"]
         )
     update_state_observations(report, status_client.lt_username, observation_path=args.state_file)
+    if args.notify_daily:
+        notify_daily_warnings(report)
     if args.json:
         report = {**report, "devices": select_devices(report, args.only_problems)}
         print(json.dumps(report, indent=2, sort_keys=True))

@@ -20,12 +20,12 @@ PROVISIONER = "proj-autophone"
 NAME_PREFIX = "mld-wakeup:"
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "config" / "lambdatest.yml"
 LOGO = (
-    r" __  __ _     ____    __        __   _              ",
-    r"|  \/  | |   |  _ \   \ \      / /__| | _____ _   _ _ __",
-    r"| |\/| | |   | | | |   \ \ /\ / / _ \ |/ / _ \ | | | '_ \\",
-    r"| |  | | |___| |_| |    \ V  V /  __/   <  __/ |_| | |_) |",
-    r"|_|  |_|_____|____/      \_/\_/ \___|_|\_\___|\__,_| .__/",
-    r"                                                    |_|",
+    r" __        __    _    _  _______   _   _ ____  ",
+    r" \ \      / /   / \  | |/ / ____| | | | |  _ \ ",
+    r"  \ \ /\ / /   / _ \ | ' /|  _|   | | | | |_) |",
+    r"   \ V  V /   / ___ \| . \| |___  | |_| |  __/ ",
+    r"    \_/\_/   /_/   \_\_|\_\_____|  \___/|_|    ",
+    r"                  MLD POOL WAKE-UP",
 )
 
 
@@ -54,7 +54,7 @@ def run_tui(argv):
         scroll = 0
         pools = []
         selected = 0
-        tracked_tasks = []
+        tracked_tasks = {}
         activity = "Loading pool activity..."
 
         def show_activity(text):
@@ -79,8 +79,8 @@ def run_tui(argv):
                 command.append("--execute")
             if manual_pool:
                 command.extend(["--pool", manual_pool, "--manual"])
-            for task_id in tracked_tasks:
-                command.extend(["--task-status", task_id])
+            for task_id, pool_name in tracked_tasks.items():
+                command.extend(["--task-status", pool_name, task_id])
             show_activity(f"{'Submitting wake-up tasks' if execute else 'Refreshing pool activity'}...")
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                 try:
@@ -90,9 +90,9 @@ def run_tui(argv):
             result_lines = output.getvalue().splitlines()
             submitted = 0
             for line in result_lines:
-                match = re.match(r"^  submitted (\S+) ", line)
+                match = re.match(r"^  submitted (\S+) mld-wakeup:([^:]+):", line)
                 if match and match.group(1) not in tracked_tasks:
-                    tracked_tasks.append(match.group(1))
+                    tracked_tasks[match.group(1)] = match.group(2)
                     submitted += 1
             if code:
                 result_lines.append("Some pools could not be checked; see errors above.")
@@ -303,7 +303,7 @@ def _main(argv=None, progress=None):
     parser.add_argument("--execute", action="store_true", help="Actually submit tasks (default: dry run)")
     parser.add_argument("--pool", help="Only inspect this project name")
     parser.add_argument("--manual", action="store_true", help="Wake the selected pool regardless of recent activity")
-    parser.add_argument("--task-status", action="append", default=[], help=argparse.SUPPRESS)
+    parser.add_argument("--task-status", nargs=2, action="append", default=[], help=argparse.SUPPRESS)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--pool-idle-days", type=float, default=4)
     parser.add_argument("--phone-idle-hours", type=float, default=18)
@@ -397,18 +397,22 @@ def _main(argv=None, progress=None):
             print(f"{name}: Taskcluster lookup or submission failed: {exc}", file=sys.stderr)
             failed = True
     if args.task_status:
-        print("Tracked wake-up tasks:")
-        for task_id in args.task_status:
-            try:
-                if progress:
-                    progress(f"Checking task {task_id}...")
-                status = client.tc_queue.status(task_id)["status"]
-                runs = status.get("runs", [])
-                worker = runs[-1].get("workerId") if runs else None
-                print(f"  {task_id}: {status.get('state', 'unknown')} worker={worker or 'not yet assigned'}")
-            except (TaskclusterFailure, requests.RequestException, KeyError) as exc:
-                print(f"  {task_id}: status lookup failed: {exc}", file=sys.stderr)
-                failed = True
+        grouped_tasks = {}
+        for pool_name, task_id in args.task_status:
+            grouped_tasks.setdefault(pool_name, []).append(task_id)
+        for pool_name, task_ids in grouped_tasks.items():
+            print(f"Tracked wake-up tasks: {pool_name}")
+            for task_id in task_ids:
+                try:
+                    if progress:
+                        progress(f"Checking task {task_id}...")
+                    status = client.tc_queue.status(task_id)["status"]
+                    runs = status.get("runs", [])
+                    worker = runs[-1].get("workerId") if runs else None
+                    print(f"  {task_id}: {status.get('state', 'unknown')} worker={worker or 'not yet assigned'}")
+                except (TaskclusterFailure, requests.RequestException, KeyError) as exc:
+                    print(f"  {task_id}: status lookup failed: {exc}", file=sys.stderr)
+                    failed = True
     return 1 if failed else 0
 
 

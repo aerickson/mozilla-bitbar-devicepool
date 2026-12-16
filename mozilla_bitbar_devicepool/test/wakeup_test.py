@@ -128,8 +128,10 @@ def test_refresh_reports_worker_for_tracked_task(tmp_path, monkeypatch, capsys):
     client = client_with([])
     client.tc_queue.status = Mock(return_value={"status": {"state": "running", "runs": [{"workerId": "phone1"}]}})
     monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.TaskclusterClient", lambda **_: client)
-    assert main(["--config", str(config), "--task-status", "task1"]) == 0
-    assert "task1: running worker=phone1" in capsys.readouterr().out
+    assert main(["--config", str(config), "--task-status", "alpha", "task1", "--task-status", "beta", "task2"]) == 0
+    output = capsys.readouterr().out
+    assert "Tracked wake-up tasks: alpha\n  task1: running worker=phone1" in output
+    assert "Tracked wake-up tasks: beta\n  task2: running worker=phone1" in output
 
 
 def test_terminal_interrupt_restores_terminal(monkeypatch):
@@ -142,7 +144,7 @@ def test_terminal_interrupt_restores_terminal(monkeypatch):
 def test_tui_manual_wake_targets_selected_pool(monkeypatch):
     window = Mock()
     window.getmaxyx.return_value = (30, 100)
-    window.getch.side_effect = [ord("w"), ord("y"), ord("q")]
+    window.getch.side_effect = [ord("w"), ord("y"), ord("r"), ord("q")]
     calls = []
 
     def fake_main(args, progress=None):
@@ -162,8 +164,9 @@ def test_tui_manual_wake_targets_selected_pool(monkeypatch):
     monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.curses.has_colors", lambda: False)
     run_tui([])
     assert calls[1] == ["--no-tui", "--execute", "--pool", "alpha", "--manual"]
+    assert calls[2] == ["--no-tui", "--task-status", "alpha", "task1"]
     drawn = [call.args[2] for call in window.addnstr.call_args_list if len(call.args) >= 3]
-    assert sum("beta: 2 configured" in line for line in drawn) == 2
+    assert sum("beta: 2 configured" in line for line in drawn) == 3
     assert any("1 task submitted for alpha; press r" in line for line in drawn)
     assert any("alpha: checking workers..." in line for line in drawn)
 

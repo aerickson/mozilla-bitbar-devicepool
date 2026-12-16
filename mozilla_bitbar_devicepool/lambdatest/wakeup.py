@@ -147,7 +147,11 @@ def run_tui(argv, refresh_seconds=300):
             available_rows = max(0, height - row - 4)
             for index, line in enumerate(lines[scroll : scroll + available_rows]):
                 attr = 0
-                if colors and ("would submit" in line or "submitted" in line):
+                if colors and (
+                    "would submit" in line
+                    or "submitted" in line
+                    or line.strip() == "skip: pool has recent worker activity"
+                ):
                     attr = curses.color_pair(2) | curses.A_BOLD
                 elif colors and ("skip:" in line or "failed" in line.lower()):
                     attr = curses.color_pair(3)
@@ -398,7 +402,8 @@ def _main(argv=None, progress=None):
             elif result["unknown"] and not args.manual:
                 print("  skip: a worker has an unknown activity timestamp")
             elif not result["due"] and not args.manual:
-                print("  skip: pool has recent worker activity")
+                coverage_note = "" if visible_count == len(configured_ids) else " (incomplete visibility)"
+                print(f"  skip: pool has recent worker activity{coverage_note}")
             else:
                 print(f"  {'submit' if args.execute else 'would submit'} {len(devices)} concurrent sleep 60 tasks")
                 if args.execute:

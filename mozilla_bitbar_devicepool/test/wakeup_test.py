@@ -104,7 +104,9 @@ def test_partial_counts_only_configured_workers(tmp_path, monkeypatch, capsys):
         "mozilla_bitbar_devicepool.lambdatest.wakeup.TaskclusterClient", lambda **_: client_with(workers, recent)
     )
     assert main(["--config", str(config)]) == 0
-    assert "alpha: 2 configured, 1 visible; [PARTIAL]" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "alpha: 2 configured, 1 visible; [PARTIAL]" in output
+    assert "skip: pool has recent worker activity (incomplete visibility)" in output
 
 
 def test_manual_wake_does_not_bypass_existing_work(tmp_path, monkeypatch, capsys):

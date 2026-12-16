@@ -5,6 +5,7 @@ import contextlib
 import curses
 import datetime as dt
 import io
+import os
 import re
 import sys
 import time
@@ -335,8 +336,7 @@ def _main(argv=None, progress=None):
     parser.add_argument(
         "--tc-token",
         type=Path,
-        default=Path("~/.tc_token").expanduser(),
-        help="Taskcluster credentials file (default: ~/.tc_token)",
+        help="Taskcluster credentials file (overrides wake-up environment credentials)",
     )
     args = parser.parse_args(argv)
     if args.manual and not args.pool:
@@ -352,7 +352,16 @@ def _main(argv=None, progress=None):
     defaults = projects.get("defaults", {})
     if args.pool and args.pool not in projects:
         parser.error(f"unknown pool: {args.pool}")
-    client = TaskclusterClient(credentials_path=args.tc_token)
+    wakeup_id = os.environ.get("WAKEUP_TC_CLIENT_ID")
+    wakeup_token = os.environ.get("WAKEUP_TC_ACCESS_TOKEN")
+    if args.tc_token:
+        client = TaskclusterClient(credentials_path=args.tc_token)
+    elif wakeup_id and wakeup_token:
+        client = TaskclusterClient(credentials={"clientId": wakeup_id, "accessToken": wakeup_token})
+    elif wakeup_id or wakeup_token:
+        parser.error("set both WAKEUP_TC_CLIENT_ID and WAKEUP_TC_ACCESS_TOKEN")
+    else:
+        client = TaskclusterClient(credentials_path=Path("~/.tc_token").expanduser())
     args.owner = args.owner or infer_owner(client.tc_client_id)
     if args.execute and not args.owner:
         parser.error("could not infer task owner from client ID; provide --owner EMAIL")

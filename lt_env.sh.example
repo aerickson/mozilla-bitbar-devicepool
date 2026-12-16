@@ -11,6 +11,10 @@ export LT_ACCESS_KEY=''
 # export TC_CLIENT_ID=''
 # export TC_ACCESS_TOKEN=''
 
+# Dedicated wake-up client for mld and mld-wakeup (required when wake-up is enabled).
+# export WAKEUP_TC_CLIENT_ID=''
+# export WAKEUP_TC_ACCESS_TOKEN=''
+
 # Taskcluster worker access tokens. Fill in the pools enabled in config/lambdatest.yml.
 export gecko_t_lambda_alpha_a55=''
 export gecko_t_lambda_perf_a55=''

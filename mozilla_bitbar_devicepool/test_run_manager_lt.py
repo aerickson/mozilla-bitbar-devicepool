@@ -21,7 +21,7 @@ import sentry_sdk
 # run fist to set logging on everything
 # rest
 from mozilla_bitbar_devicepool import configuration_lt, logging_setup, taskcluster_client
-from mozilla_bitbar_devicepool.lambdatest import job_config, status
+from mozilla_bitbar_devicepool.lambdatest import job_config, status, wakeup_scheduler
 from mozilla_bitbar_devicepool.lambdatest.job_tracker import JobTracker
 from mozilla_bitbar_devicepool.taskcluster_client import get_taskcluster_pending_tasks
 from mozilla_bitbar_devicepool.util import misc
@@ -110,6 +110,12 @@ class TestRunManagerLT(object):
         # Skip hyperexecute binary check in unit testing mode or when running tests
         self.config_object = configuration_lt.ConfigurationLt(ci_mode_envvars=self.unit_testing_mode)
         self.config_object.configure()
+        self.wakeup_mode = self.config_object.config.get("global", {}).get("wakeup_mode", "disabled")
+        if self.wakeup_mode not in ("disabled", "log-only", "submit"):
+            raise ValueError("global.wakeup_mode must be disabled, log-only, or submit")
+        if self.debug_mode and self.wakeup_mode == "submit":
+            logging.warning("Debug mode: wake-up submissions are disabled; using log-only mode")
+            self.wakeup_mode = "log-only"
         self.status_object = status.Status(self.config_object.lt_username, self.config_object.lt_access_key)
 
         if self.unit_testing_mode:
@@ -746,6 +752,20 @@ class TestRunManagerLT(object):
         logging.info(f"{logging_header} Thread stopped.")
 
     # main thread
+    def _wakeup_thread(self):
+        import datetime
+
+        started_at = datetime.datetime.now(datetime.timezone.utc)
+        try:
+            client = wakeup_scheduler.wakeup_client_from_environment()
+        except ValueError as exc:
+            logging.warning("Wake-up scheduler disabled: %s", exc)
+            return
+        scheduler = wakeup_scheduler.WakeupScheduler(
+            self.config_object.config, self.wakeup_mode, self.shutdown_event, client, started_at
+        )
+        scheduler.run()
+
     def run_multithreaded(self):
         """Runs the manager with separate threads for monitoring and job starting for each project."""
         logging_header = f"[ {'Main':<{self.logging_padding}} ]"
@@ -774,6 +794,13 @@ class TestRunManagerLT(object):
         thread_started_count += 1
         logging.info(f"{logging_header} Started {self.CLEANER_THREAD_NAME} thread.")
 
+        wakeup_thread = None
+        if self.wakeup_mode != "disabled":
+            wakeup_thread = threading.Thread(target=self._wakeup_thread, name="Wake-up", daemon=True)
+            wakeup_thread.start()
+            thread_started_count += 1
+            logging.info(f"{logging_header} Started wake-up thread in {self.wakeup_mode} mode.")
+
         # Give monitors/utility threads a moment to potentially fetch initial data
         time.sleep(2)
 
@@ -798,6 +825,10 @@ class TestRunManagerLT(object):
         # Wait for threads to finish
         tc_monitor.join(timeout=self.TC_MONITOR_INTERVAL + 5)
         lt_monitor.join(timeout=self.LT_MONITOR_INTERVAL + 5)
+        if wakeup_thread is not None:
+            wakeup_thread.join(timeout=35)
+            if wakeup_thread.is_alive():
+                logging.warning(f"{logging_header} Wake-up thread did not exit cleanly.")
 
         for i, job_starter in enumerate(job_starters):
             job_starter.join(timeout=self.JOB_STARTER_INTERVAL + 10)  # Give starter a bit more time

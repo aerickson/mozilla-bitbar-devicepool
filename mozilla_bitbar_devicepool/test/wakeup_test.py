@@ -92,6 +92,21 @@ def test_manual_wake_bypasses_recent_activity(tmp_path, monkeypatch, capsys):
     assert "submitted" in capsys.readouterr().out
 
 
+def test_partial_counts_only_configured_workers(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.yml"
+    config.write_text(
+        "projects:\n  defaults: {}\n  alpha:\n    TC_WORKER_TYPE: alpha\n"
+        "device_groups:\n  alpha:\n    phone1: null\n    phone2: null\n"
+    )
+    recent = dt.datetime.now(dt.timezone.utc).isoformat()
+    workers = [{"workerId": "phone1", "lastDateActive": recent}, {"workerId": "old", "lastDateActive": recent}]
+    monkeypatch.setattr(
+        "mozilla_bitbar_devicepool.lambdatest.wakeup.TaskclusterClient", lambda **_: client_with(workers, recent)
+    )
+    assert main(["--config", str(config)]) == 0
+    assert "alpha: 2 configured, 1 visible; [PARTIAL]" in capsys.readouterr().out
+
+
 def test_manual_wake_does_not_bypass_existing_work(tmp_path, monkeypatch, capsys):
     config = tmp_path / "config.yml"
     config.write_text(

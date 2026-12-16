@@ -47,6 +47,7 @@ def run_tui(argv):
             curses.init_pair(1, curses.COLOR_CYAN, -1)
             curses.init_pair(2, curses.COLOR_GREEN, -1)
             curses.init_pair(3, curses.COLOR_YELLOW, -1)
+            curses.init_pair(4, curses.COLOR_MAGENTA, -1)
         colors = curses.has_colors()
         lines = []
         message = ""
@@ -120,6 +121,8 @@ def run_tui(argv):
                     attr = curses.color_pair(2) | curses.A_BOLD
                 elif colors and ("skip:" in line or "failed" in line.lower()):
                     attr = curses.color_pair(3)
+                elif colors and "[PARTIAL]" in line:
+                    attr = curses.color_pair(4) | curses.A_BOLD
                 if pools and line.startswith(f"{pools[selected][0]}: "):
                     attr |= curses.A_REVERSE
                 draw(row + index + 2, line, attr)
@@ -304,6 +307,8 @@ def _main(argv=None):
             continue
         project = {**defaults, **(values or {})}
         devices = config.get("device_groups", {}).get(name) or []
+        if isinstance(devices, str):
+            devices = devices.split()
         worker_type = project.get("TC_WORKER_TYPE")
         if project.get("disabled") or not devices or not worker_type:
             print(f"{name}: skipped (disabled, empty, or unconfigured)")
@@ -316,8 +321,12 @@ def _main(argv=None):
                 dt.timedelta(days=args.pool_idle_days),
                 dt.timedelta(hours=args.phone_idle_hours),
             )
+            configured_ids = set(devices)
+            visible_ids = {worker.get("workerId") for worker in result["workers"]} & configured_ids
+            visible_count = len(visible_ids)
+            partial = " [PARTIAL]" if 0 < visible_count < len(configured_ids) else ""
             print(
-                f"{name}: {len(devices)} configured, {len(result['workers'])} visible; "
+                f"{name}: {len(configured_ids)} configured, {visible_count} visible;{partial} "
                 f"pool activity={result['latest_pool'] or 'unknown'}, "
                 f"worker activity={result['latest_worker'] or 'unknown'}"
             )

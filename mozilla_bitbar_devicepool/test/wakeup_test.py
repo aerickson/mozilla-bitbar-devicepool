@@ -148,6 +148,10 @@ def test_tui_manual_wake_targets_selected_pool(monkeypatch):
     def fake_main(args):
         calls.append(args)
         print("alpha: 4 configured, 1 visible; pool activity=recent")
+        if "--manual" in args:
+            print("  submitted task1 mld-wakeup:alpha:batch:1")
+        else:
+            print("beta: 2 configured, 2 visible; pool activity=recent")
         return 0
 
     monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup._main", fake_main)
@@ -156,6 +160,9 @@ def test_tui_manual_wake_targets_selected_pool(monkeypatch):
     monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.curses.has_colors", lambda: False)
     run_tui([])
     assert calls[1] == ["--no-tui", "--execute", "--pool", "alpha", "--manual"]
+    drawn = [call.args[2] for call in window.addnstr.call_args_list if len(call.args) >= 3]
+    assert sum("beta: 2 configured" in line for line in drawn) == 2
+    assert any("1 task submitted for alpha; press r" in line for line in drawn)
 
 
 def test_noninteractive_interrupt_exits_cleanly(monkeypatch, capsys):

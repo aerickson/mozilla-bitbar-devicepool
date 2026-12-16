@@ -71,19 +71,26 @@ def run_tui(argv):
                     code = _main(command)
                 except SystemExit as exc:
                     code = exc.code
-            lines = output.getvalue().splitlines()
-            for line in lines:
+            result_lines = output.getvalue().splitlines()
+            submitted = 0
+            for line in result_lines:
                 match = re.match(r"^  submitted (\S+) ", line)
                 if match and match.group(1) not in tracked_tasks:
                     tracked_tasks.append(match.group(1))
-            pools = []
-            for line in lines:
-                match = re.match(r"^([^ :]+): (\d+) configured, (\d+) visible;", line)
-                if match:
-                    pools.append((match.group(1), int(match.group(2)), int(match.group(3))))
-            selected = min(selected, max(0, len(pools) - 1))
+                    submitted += 1
             if code:
-                lines.append("Some pools could not be checked; see errors above.")
+                result_lines.append("Some pools could not be checked; see errors above.")
+            if manual_pool:
+                lines = [*lines, "", f"Manual wake result: {manual_pool}", *result_lines]
+            else:
+                lines = result_lines
+                pools = []
+                for line in lines:
+                    match = re.match(r"^([^ :]+): (\d+) configured, (\d+) visible;", line)
+                    if match:
+                        pools.append((match.group(1), int(match.group(2)), int(match.group(3))))
+                selected = min(selected, max(0, len(pools) - 1))
+            return submitted, code
 
         height, width = window.getmaxyx()
         cyan = curses.color_pair(1) | curses.A_BOLD if colors else curses.A_BOLD
@@ -171,9 +178,14 @@ def run_tui(argv):
                 window.clrtoeol()
                 window.refresh()
                 if window.getch() in (ord("y"), ord("Y")):
-                    refresh(execute=True, manual_pool=pool)
-                    scroll = 0
-                    message = "Manual wake checked. Press r to refresh all pools."
+                    submitted, code = refresh(execute=True, manual_pool=pool)
+                    if code:
+                        message = f"Wake failed after submitting {submitted} tasks; scroll down for details."
+                    elif submitted:
+                        unit = "task" if submitted == 1 else "tasks"
+                        message = f"{submitted} {unit} submitted for {pool}; press r to check progress."
+                    else:
+                        message = f"No tasks submitted for {pool}; scroll down for details."
                 else:
                     message = "Manual wake cancelled."
 

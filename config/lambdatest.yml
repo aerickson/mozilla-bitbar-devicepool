@@ -1,6 +1,6 @@
 global:
   contract_device_count: 60
-  # wakeup_mode: log-only  # disabled (default), log-only, or submit
+  wakeup_mode: log-only  # disabled (default), log-only, or submit
 projects:
   defaults:
     # TODO: start using USER_SCRIPTS_VERSION for git version? name repo `mozilla-lambdatest-files`?

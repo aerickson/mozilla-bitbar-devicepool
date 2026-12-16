@@ -76,11 +76,71 @@ def test_dry_run_reports_batch_without_submitting(tmp_path, monkeypatch, capsys)
     client.tc_queue.createTask.assert_not_called()
 
 
+def test_manual_wake_bypasses_recent_activity(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.yml"
+    config.write_text(
+        "projects:\n  defaults: {}\n  alpha:\n    TC_WORKER_TYPE: alpha\n"
+        "device_groups:\n  alpha:\n    phone1: null\n    phone2: null\n"
+    )
+    recent = dt.datetime.now(dt.timezone.utc).isoformat()
+    client = client_with([{"lastDateActive": recent}], recent)
+    client.tc_queue.createTask = Mock()
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.TaskclusterClient", lambda **_: client)
+    args = ["--config", str(config), "--pool", "alpha", "--manual", "--execute", "--owner", "test@example.com"]
+    assert main(args) == 0
+    assert client.tc_queue.createTask.call_count == 2
+    assert "submitted" in capsys.readouterr().out
+
+
+def test_manual_wake_does_not_bypass_existing_work(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.yml"
+    config.write_text(
+        "projects:\n  defaults: {}\n  alpha:\n    TC_WORKER_TYPE: alpha\ndevice_groups:\n  alpha:\n    phone1: null\n"
+    )
+    task = {"taskId": "other", "task": {"metadata": {"name": "normal work"}}}
+    client = client_with([], pending=[task])
+    client.tc_queue.createTask = Mock()
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.TaskclusterClient", lambda **_: client)
+    args = ["--config", str(config), "--pool", "alpha", "--manual", "--execute", "--owner", "test@example.com"]
+    assert main(args) == 0
+    assert "other tasks pending or claimed" in capsys.readouterr().out
+    client.tc_queue.createTask.assert_not_called()
+
+
+def test_refresh_reports_worker_for_tracked_task(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.yml"
+    config.write_text("projects:\n  defaults: {}\ndevice_groups: {}\n")
+    client = client_with([])
+    client.tc_queue.status = Mock(return_value={"status": {"state": "running", "runs": [{"workerId": "phone1"}]}})
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.TaskclusterClient", lambda **_: client)
+    assert main(["--config", str(config), "--task-status", "task1"]) == 0
+    assert "task1: running worker=phone1" in capsys.readouterr().out
+
+
 def test_terminal_interrupt_restores_terminal(monkeypatch):
     wrapper = Mock(side_effect=KeyboardInterrupt)
     monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.curses.wrapper", wrapper)
     run_tui([])
     wrapper.assert_called_once()
+
+
+def test_tui_manual_wake_targets_selected_pool(monkeypatch):
+    window = Mock()
+    window.getmaxyx.return_value = (30, 100)
+    window.getch.side_effect = [ord("w"), ord("y"), ord("q")]
+    calls = []
+
+    def fake_main(args):
+        calls.append(args)
+        print("alpha: 4 configured, 1 visible; pool activity=recent")
+        return 0
+
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup._main", fake_main)
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.curses.wrapper", lambda screen: screen(window))
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.curses.curs_set", lambda _: None)
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.curses.has_colors", lambda: False)
+    run_tui([])
+    assert calls[1] == ["--no-tui", "--execute", "--pool", "alpha", "--manual"]
 
 
 def test_noninteractive_interrupt_exits_cleanly(monkeypatch, capsys):

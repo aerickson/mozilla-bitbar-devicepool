@@ -166,8 +166,11 @@ Ordered by complexity and date implemented.
 # Idle pool wake-up (experimental)
 
 `poetry run mld-wakeup` opens an interactive dry-run view of enabled LambdaTest
-pools. Press `r` to refresh, arrow keys to scroll, `e` to submit eligible
-batches, or `q` / Ctrl-C to quit. Mozilla LDAP client IDs supply the task owner
+pools. Use the arrow keys to select a pool, `w` to manually wake it, `r` to
+refresh, Page Up/Down to scroll, `e` to submit automatically eligible batches,
+or `q` / Ctrl-C to quit. Manual wake ignores recent activity but still skips
+pools with pending or claimed tasks. Refresh to see the state and worker ID of
+tasks submitted in this session. Mozilla LDAP client IDs supply the task owner
 email automatically; use `--owner EMAIL` to override it or for other clients. Use `--no-tui`
 for a plain report, and `--pool a55-alpha` to inspect one project. The command reads
 `~/.tc_token` by default; `--tc-token PATH` selects another credentials file.

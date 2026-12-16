@@ -51,19 +51,36 @@ def run_tui(argv):
         lines = []
         message = ""
         scroll = 0
+        pools = []
+        selected = 0
+        tracked_tasks = []
 
-        def refresh(execute=False):
-            nonlocal lines
+        def refresh(execute=False, manual_pool=None):
+            nonlocal lines, pools, selected, tracked_tasks
             output = io.StringIO()
             command = [*argv, "--no-tui"]
             if execute:
                 command.append("--execute")
+            if manual_pool:
+                command.extend(["--pool", manual_pool, "--manual"])
+            for task_id in tracked_tasks:
+                command.extend(["--task-status", task_id])
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                 try:
                     code = _main(command)
                 except SystemExit as exc:
                     code = exc.code
             lines = output.getvalue().splitlines()
+            for line in lines:
+                match = re.match(r"^  submitted (\S+) ", line)
+                if match and match.group(1) not in tracked_tasks:
+                    tracked_tasks.append(match.group(1))
+            pools = []
+            for line in lines:
+                match = re.match(r"^([^ :]+): (\d+) configured, (\d+) visible;", line)
+                if match:
+                    pools.append((match.group(1), int(match.group(2)), int(match.group(3))))
+            selected = min(selected, max(0, len(pools) - 1))
             if code:
                 lines.append("Some pools could not be checked; see errors above.")
 
@@ -74,7 +91,7 @@ def run_tui(argv):
                 window.addnstr(row, 0, line, width - 1, cyan)
         if len(LOGO) + 1 < height and width > 1:
             window.addnstr(
-                len(LOGO) + 1, 0, "Idle pools | r refresh  e submit  arrows scroll  q quit", width - 1, curses.A_BOLD
+                len(LOGO) + 1, 0, "Idle pools | arrows select  w wake  r refresh  q quit", width - 1, curses.A_BOLD
             )
         if len(LOGO) + 3 < height and width > 1:
             window.addnstr(len(LOGO) + 3, 0, "Loading Taskcluster pool activity... (Ctrl-C to quit)", width - 1)
@@ -95,7 +112,7 @@ def run_tui(argv):
             for row, line in enumerate(LOGO):
                 draw(row, line, cyan)
             row = len(LOGO) + 1
-            draw(row, "Idle pools | r refresh  e submit  arrows scroll  q quit", curses.A_BOLD)
+            draw(row, "Idle pools | arrows select  w wake  e auto  r refresh  q quit", curses.A_BOLD)
             available_rows = max(0, height - row - 3)
             for index, line in enumerate(lines[scroll : scroll + available_rows]):
                 attr = 0
@@ -103,6 +120,8 @@ def run_tui(argv):
                     attr = curses.color_pair(2) | curses.A_BOLD
                 elif colors and ("skip:" in line or "failed" in line.lower()):
                     attr = curses.color_pair(3)
+                if pools and line.startswith(f"{pools[selected][0]}: "):
+                    attr |= curses.A_REVERSE
                 draw(row + index + 2, line, attr)
             draw(height - 1, message, curses.A_BOLD)
             window.refresh()
@@ -110,9 +129,21 @@ def run_tui(argv):
             if key in (ord("q"), ord("Q"), 3):
                 return
             if key == curses.KEY_DOWN:
-                scroll = min(scroll + 1, max(0, len(lines) - available_rows))
+                selected = min(selected + 1, max(0, len(pools) - 1))
             elif key == curses.KEY_UP:
-                scroll = max(0, scroll - 1)
+                selected = max(0, selected - 1)
+            elif key == curses.KEY_NPAGE:
+                scroll = min(scroll + available_rows, max(0, len(lines) - available_rows))
+            elif key == curses.KEY_PPAGE:
+                scroll = max(0, scroll - available_rows)
+            if pools and key in (curses.KEY_DOWN, curses.KEY_UP):
+                selected_line = next(
+                    (i for i, line in enumerate(lines) if line.startswith(f"{pools[selected][0]}: ")), 0
+                )
+                if selected_line < scroll:
+                    scroll = selected_line
+                elif selected_line >= scroll + available_rows:
+                    scroll = max(0, selected_line - available_rows + 1)
             if key in (ord("r"), ord("R")):
                 message = "Refreshing..."
                 draw(height - 1, message)
@@ -130,6 +161,18 @@ def run_tui(argv):
                     message = "Submission finished. Press r to refresh."
                 else:
                     message = "Submission cancelled."
+            elif key in (ord("w"), ord("W")) and pools:
+                pool, configured, visible = pools[selected]
+                message = f"Wake {pool}? {configured} tasks, {visible} visible. Press y to confirm."
+                draw(height - 1, message)
+                window.clrtoeol()
+                window.refresh()
+                if window.getch() in (ord("y"), ord("Y")):
+                    refresh(execute=True, manual_pool=pool)
+                    scroll = 0
+                    message = "Manual wake checked. Press r to refresh all pools."
+                else:
+                    message = "Manual wake cancelled."
 
     try:
         curses.wrapper(screen)
@@ -218,6 +261,8 @@ def _main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true", help="Actually submit tasks (default: dry run)")
     parser.add_argument("--pool", help="Only inspect this project name")
+    parser.add_argument("--manual", action="store_true", help="Wake the selected pool regardless of recent activity")
+    parser.add_argument("--task-status", action="append", default=[], help=argparse.SUPPRESS)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--pool-idle-days", type=float, default=4)
     parser.add_argument("--phone-idle-hours", type=float, default=18)
@@ -231,6 +276,8 @@ def _main(argv=None):
         help="Taskcluster credentials file (default: ~/.tc_token)",
     )
     args = parser.parse_args(argv)
+    if args.manual and not args.pool:
+        parser.error("--manual requires --pool")
     if not args.no_tui and not args.execute and sys.stdin.isatty() and sys.stdout.isatty():
         run_tui(argv)
         return 0
@@ -278,9 +325,9 @@ def _main(argv=None):
                 print(f"  skip: {len(result['outstanding'])} wake-up tasks pending or claimed")
             elif result["queued_work"]:
                 print(f"  skip: {result['queued_work']} other tasks pending or claimed")
-            elif result["unknown"]:
+            elif result["unknown"] and not args.manual:
                 print("  skip: a worker has an unknown activity timestamp")
-            elif not result["due"]:
+            elif not result["due"] and not args.manual:
                 print("  skip: pool has recent worker activity")
             else:
                 print(f"  {'submit' if args.execute else 'would submit'} {len(devices)} concurrent sleep 60 tasks")
@@ -297,6 +344,17 @@ def _main(argv=None):
         except (TaskclusterFailure, requests.RequestException, ValueError, KeyError) as exc:
             print(f"{name}: Taskcluster lookup or submission failed: {exc}", file=sys.stderr)
             failed = True
+    if args.task_status:
+        print("Tracked wake-up tasks:")
+        for task_id in args.task_status:
+            try:
+                status = client.tc_queue.status(task_id)["status"]
+                runs = status.get("runs", [])
+                worker = runs[-1].get("workerId") if runs else None
+                print(f"  {task_id}: {status.get('state', 'unknown')} worker={worker or 'not yet assigned'}")
+            except (TaskclusterFailure, requests.RequestException, KeyError) as exc:
+                print(f"  {task_id}: status lookup failed: {exc}", file=sys.stderr)
+                failed = True
     return 1 if failed else 0
 
 

@@ -20,14 +20,17 @@ ROOT_URL = "https://firefox-ci-tc.services.mozilla.com"
 
 
 class TaskclusterClient:
-    def __init__(self, verbose=False):
+    def __init__(self, verbose=False, credentials_path=None):
         self.verbose = verbose
         # self.queue = taskcluster.Queue()
         cfg = {"rootUrl": ROOT_URL}
 
         # load credentials
         data = {}
-        if "TC_CLIENT_ID" in os.environ and "TC_ACCESS_TOKEN" in os.environ:
+        if credentials_path is not None:
+            with open(os.path.expanduser(str(credentials_path))) as json_file:
+                data = json.load(json_file)
+        elif "TC_CLIENT_ID" in os.environ and "TC_ACCESS_TOKEN" in os.environ:
             if verbose:
                 print("Using Taskcluster credentials from environment variables")
             # Load credentials from environment variables

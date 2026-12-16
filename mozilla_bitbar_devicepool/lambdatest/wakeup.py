@@ -1,0 +1,312 @@
+"""Inspect idle LambdaTest pools and optionally queue wake-up tasks."""
+
+import argparse
+import contextlib
+import curses
+import datetime as dt
+import io
+import re
+import sys
+from pathlib import Path
+
+import requests
+import taskcluster
+import yaml
+from taskcluster.exceptions import TaskclusterFailure
+
+from mozilla_bitbar_devicepool.taskcluster_client import TaskclusterClient
+
+PROVISIONER = "proj-autophone"
+NAME_PREFIX = "mld-wakeup:"
+DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "config" / "lambdatest.yml"
+LOGO = (
+    r" __  __ _     ____    __        __   _              ",
+    r"|  \/  | |   |  _ \   \ \      / /__| | _____ _   _ _ __",
+    r"| |\/| | |   | | | |   \ \ /\ / / _ \ |/ / _ \ | | | '_ \\",
+    r"| |  | | |___| |_| |    \ V  V /  __/   <  __/ |_| | |_) |",
+    r"|_|  |_|_____|____/      \_/\_/ \___|_|\_\___|\__,_| .__/",
+    r"                                                    |_|",
+)
+
+
+def infer_owner(client_id):
+    """Infer an email only from the known Mozilla LDAP client ID format."""
+    match = re.fullmatch(r"mozilla-auth0/ad\|Mozilla-LDAP\|([a-zA-Z0-9._-]+)(?:/[^/]+)*", client_id)
+    return f"{match.group(1)}@mozilla.com" if match else None
+
+
+def run_tui(argv):
+    """Run the one-shot inspector in a terminal, refreshing on demand."""
+
+    def screen(window):
+        curses.curs_set(0)
+        window.keypad(True)
+        if curses.has_colors():
+            curses.start_color()
+            curses.use_default_colors()
+            curses.init_pair(1, curses.COLOR_CYAN, -1)
+            curses.init_pair(2, curses.COLOR_GREEN, -1)
+            curses.init_pair(3, curses.COLOR_YELLOW, -1)
+        colors = curses.has_colors()
+        lines = []
+        message = ""
+        scroll = 0
+
+        def refresh(execute=False):
+            nonlocal lines
+            output = io.StringIO()
+            command = [*argv, "--no-tui"]
+            if execute:
+                command.append("--execute")
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                try:
+                    code = _main(command)
+                except SystemExit as exc:
+                    code = exc.code
+            lines = output.getvalue().splitlines()
+            if code:
+                lines.append("Some pools could not be checked; see errors above.")
+
+        height, width = window.getmaxyx()
+        cyan = curses.color_pair(1) | curses.A_BOLD if colors else curses.A_BOLD
+        for row, line in enumerate(LOGO):
+            if row < height and width > 1:
+                window.addnstr(row, 0, line, width - 1, cyan)
+        if len(LOGO) + 1 < height and width > 1:
+            window.addnstr(
+                len(LOGO) + 1, 0, "Idle pools | r refresh  e submit  arrows scroll  q quit", width - 1, curses.A_BOLD
+            )
+        if len(LOGO) + 3 < height and width > 1:
+            window.addnstr(len(LOGO) + 3, 0, "Loading Taskcluster pool activity... (Ctrl-C to quit)", width - 1)
+        window.refresh()
+        refresh()
+        while True:
+            window.erase()
+            height, width = window.getmaxyx()
+
+            def draw(row, text, attr=0, height=height, width=width):
+                if 0 <= row < height and width > 1:
+                    try:
+                        window.addnstr(row, 0, text, width - 1, attr)
+                    except curses.error:
+                        pass
+
+            cyan = curses.color_pair(1) | curses.A_BOLD if colors else curses.A_BOLD
+            for row, line in enumerate(LOGO):
+                draw(row, line, cyan)
+            row = len(LOGO) + 1
+            draw(row, "Idle pools | r refresh  e submit  arrows scroll  q quit", curses.A_BOLD)
+            available_rows = max(0, height - row - 3)
+            for index, line in enumerate(lines[scroll : scroll + available_rows]):
+                attr = 0
+                if colors and ("would submit" in line or "submitted" in line):
+                    attr = curses.color_pair(2) | curses.A_BOLD
+                elif colors and ("skip:" in line or "failed" in line.lower()):
+                    attr = curses.color_pair(3)
+                draw(row + index + 2, line, attr)
+            draw(height - 1, message, curses.A_BOLD)
+            window.refresh()
+            key = window.getch()
+            if key in (ord("q"), ord("Q"), 3):
+                return
+            if key == curses.KEY_DOWN:
+                scroll = min(scroll + 1, max(0, len(lines) - available_rows))
+            elif key == curses.KEY_UP:
+                scroll = max(0, scroll - 1)
+            if key in (ord("r"), ord("R")):
+                message = "Refreshing..."
+                draw(height - 1, message)
+                window.refresh()
+                refresh()
+                scroll = 0
+                message = "Refreshed."
+            elif key in (ord("e"), ord("E")):
+                message = "Submit the currently eligible batches? Press y to confirm."
+                draw(height - 1, message)
+                window.refresh()
+                if window.getch() in (ord("y"), ord("Y")):
+                    refresh(execute=True)
+                    scroll = 0
+                    message = "Submission finished. Press r to refresh."
+                else:
+                    message = "Submission cancelled."
+
+    try:
+        curses.wrapper(screen)
+    except KeyboardInterrupt:
+        pass
+
+
+def timestamp(value):
+    if not value:
+        return None
+    result = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if result.tzinfo is None:
+        raise ValueError("Taskcluster returned a timestamp without a timezone")
+    return result
+
+
+def pages(method, queue_id):
+    items = []
+    method(queue_id, paginationHandler=lambda page: items.extend(page.get("tasks", [])))
+    return items
+
+
+def inspect_pool(client, worker_type, now, pool_cutoff, phone_cutoff):
+    """Return the current activity and any in-flight wake-up tasks."""
+    queue_id = f"{PROVISIONER}/{worker_type}"
+    workers = client.get_workers(PROVISIONER, worker_type)
+    try:
+        queue = client.tc_queue.getTaskQueue(queue_id)
+    except TaskclusterFailure as exc:
+        if getattr(exc, "status_code", None) != 404:
+            raise
+        queue = {}
+    outstanding = []
+    queued_work = 0
+    for method in (client.tc_queue.listPendingTasks, client.tc_queue.listClaimedTasks):
+        for item in pages(method, queue_id):
+            queued_work += 1
+            name = item.get("task", {}).get("metadata", {}).get("name", "")
+            if name.startswith(NAME_PREFIX):
+                outstanding.append(item["taskId"])
+    pool_activity = timestamp(queue.get("lastDateActive"))
+    worker_times = [timestamp(worker.get("lastDateActive")) for worker in workers]
+    latest_worker = max((value for value in worker_times if value), default=None)
+    latest_pool = max((value for value in (pool_activity, latest_worker) if value), default=None)
+    # Do not mistake a worker with an unknown timestamp for an idle worker.
+    unknown = any(value is None for value in worker_times)
+    recent_worker = latest_pool is not None and now - latest_pool < phone_cutoff
+    pool_due = latest_pool is None or now - latest_pool >= pool_cutoff
+    phone_due = not recent_worker
+    return {
+        "workers": workers,
+        "latest_pool": latest_pool,
+        "latest_worker": latest_worker,
+        "outstanding": outstanding,
+        "queued_work": queued_work,
+        "pool_due": pool_due,
+        "phone_due": phone_due,
+        "due": not unknown and phone_due,
+        "unknown": unknown,
+    }
+
+
+def make_task(queue_id, name, owner, now, deadline_hours):
+    def iso(value):
+        return value.isoformat().replace("+00:00", "Z")
+
+    return {
+        "taskQueueId": queue_id,
+        "created": iso(now),
+        "deadline": iso(now + dt.timedelta(hours=deadline_hours)),
+        "expires": iso(now + dt.timedelta(days=7)),
+        "metadata": {
+            "name": name,
+            "description": "Wake an idle LambdaTest device pool",
+            "owner": owner,
+            "source": "https://github.com/mozilla-platform-ops/mozilla-bitbar-devicepool",
+        },
+        "payload": {"command": [["sleep", "60"]], "maxRunTime": 300},
+        "priority": "lowest",
+        "retries": 0,
+    }
+
+
+def _main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--execute", action="store_true", help="Actually submit tasks (default: dry run)")
+    parser.add_argument("--pool", help="Only inspect this project name")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--pool-idle-days", type=float, default=4)
+    parser.add_argument("--phone-idle-hours", type=float, default=18)
+    parser.add_argument("--deadline-hours", type=float, default=2)
+    parser.add_argument("--owner", help="Task owner email (inferred for Mozilla LDAP clients)")
+    parser.add_argument("--no-tui", action="store_true", help="Print a noninteractive report")
+    parser.add_argument(
+        "--tc-token",
+        type=Path,
+        default=Path("~/.tc_token").expanduser(),
+        help="Taskcluster credentials file (default: ~/.tc_token)",
+    )
+    args = parser.parse_args(argv)
+    if not args.no_tui and not args.execute and sys.stdin.isatty() and sys.stdout.isatty():
+        run_tui(argv)
+        return 0
+    if min(args.pool_idle_days, args.phone_idle_hours, args.deadline_hours) <= 0:
+        parser.error("cutoffs and deadline must be positive")
+    with args.config.open() as stream:
+        config = yaml.safe_load(stream)
+    projects = config.get("projects", {})
+    defaults = projects.get("defaults", {})
+    if args.pool and args.pool not in projects:
+        parser.error(f"unknown pool: {args.pool}")
+    client = TaskclusterClient(credentials_path=args.tc_token)
+    args.owner = args.owner or infer_owner(client.tc_client_id)
+    if args.execute and not args.owner:
+        parser.error("could not infer task owner from client ID; provide --owner EMAIL")
+    now = dt.datetime.now(dt.timezone.utc)
+    print(
+        f"{'EXECUTE' if args.execute else 'DRY RUN'}: pool cutoff {args.pool_idle_days:g}d; phone cutoff {args.phone_idle_hours:g}h"
+    )
+    print(f"Task owner: {args.owner or 'not inferred; use --owner EMAIL to submit'}")
+    failed = False
+    for name, values in projects.items():
+        if name == "defaults" or (args.pool and name != args.pool):
+            continue
+        project = {**defaults, **(values or {})}
+        devices = config.get("device_groups", {}).get(name) or []
+        worker_type = project.get("TC_WORKER_TYPE")
+        if project.get("disabled") or not devices or not worker_type:
+            print(f"{name}: skipped (disabled, empty, or unconfigured)")
+            continue
+        try:
+            result = inspect_pool(
+                client,
+                worker_type,
+                now,
+                dt.timedelta(days=args.pool_idle_days),
+                dt.timedelta(hours=args.phone_idle_hours),
+            )
+            print(
+                f"{name}: {len(devices)} configured, {len(result['workers'])} visible; "
+                f"pool activity={result['latest_pool'] or 'unknown'}, "
+                f"worker activity={result['latest_worker'] or 'unknown'}"
+            )
+            if result["outstanding"]:
+                print(f"  skip: {len(result['outstanding'])} wake-up tasks pending or claimed")
+            elif result["queued_work"]:
+                print(f"  skip: {result['queued_work']} other tasks pending or claimed")
+            elif result["unknown"]:
+                print("  skip: a worker has an unknown activity timestamp")
+            elif not result["due"]:
+                print("  skip: pool has recent worker activity")
+            else:
+                print(f"  {'submit' if args.execute else 'would submit'} {len(devices)} concurrent sleep 60 tasks")
+                if args.execute:
+                    batch = now.strftime("%Y%m%dT%H%M%SZ")
+                    for index in range(len(devices)):
+                        task_id = taskcluster.slugId()
+                        task_name = f"{NAME_PREFIX}{name}:{batch}:{index + 1}"
+                        task = make_task(
+                            f"{PROVISIONER}/{worker_type}", task_name, args.owner, now, args.deadline_hours
+                        )
+                        client.tc_queue.createTask(task_id, task)
+                        print(f"  submitted {task_id} {task_name}")
+        except (TaskclusterFailure, requests.RequestException, ValueError, KeyError) as exc:
+            print(f"{name}: Taskcluster lookup or submission failed: {exc}", file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
+def main(argv=None):
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

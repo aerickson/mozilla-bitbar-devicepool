@@ -163,3 +163,23 @@ Ordered by complexity and date implemented.
 4. (CURRENTLY IMPLEMENTED) starts multiple jobs, --no-track, background, targets single device (device_type-os_version and udid)
   - need to track specific free devices in app
   - enables creation of multiple device pools per device type
+# Idle pool wake-up (experimental)
+
+`poetry run mld-wakeup` opens an interactive dry-run view of enabled LambdaTest
+pools. Press `r` to refresh, arrow keys to scroll, `e` to submit eligible
+batches, or `q` / Ctrl-C to quit. Mozilla LDAP client IDs supply the task owner
+email automatically; use `--owner EMAIL` to override it or for other clients. Use `--no-tui`
+for a plain report, and `--pool a55-alpha` to inspect one project. The command reads
+`~/.tc_token` by default; `--tc-token PATH` selects another credentials file.
+The default pool and phone activity cutoffs are four days and 18 hours; override
+them with `--pool-idle-days` and `--phone-idle-hours`.
+
+`--execute` submits one `sleep 60` task per configured phone in
+a fully idle pool. It skips pools with pending or claimed tasks, including
+previous wake-up tasks. This is a one-shot command: it does not yet monitor
+coverage or retain cooldown state between invocations. List APIs are approximate,
+so simultaneous invocations could create duplicate batches.
+
+The credentials need `queue:get-task-queue`, `queue:pending-list`, and
+`queue:claimed-list` scopes for the target queues, as well as task-creation
+scopes when using `--execute`. A failed lookup prevents submission for that pool.

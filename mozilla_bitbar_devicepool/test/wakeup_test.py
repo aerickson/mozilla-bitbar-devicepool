@@ -175,3 +175,23 @@ def test_noninteractive_interrupt_exits_cleanly(monkeypatch, capsys):
     monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup._main", Mock(side_effect=KeyboardInterrupt))
     assert main([]) == 130
     assert "Interrupted" in capsys.readouterr().err
+
+
+def test_tui_refreshes_automatically_without_submitting(monkeypatch):
+    window = Mock()
+    window.getmaxyx.return_value = (30, 100)
+    window.getch.side_effect = [-1, ord("q")]
+    calls = []
+
+    def fake_main(args, progress=None):
+        calls.append(args)
+        return 0
+
+    ticks = iter(range(100))
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.time.monotonic", lambda: next(ticks))
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup._main", fake_main)
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.curses.wrapper", lambda screen: screen(window))
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.curses.curs_set", lambda _: None)
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.curses.has_colors", lambda: False)
+    run_tui([], refresh_seconds=1)
+    assert calls == [["--no-tui"], ["--no-tui"]]

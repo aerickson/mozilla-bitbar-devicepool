@@ -7,6 +7,7 @@ import datetime as dt
 import io
 import re
 import sys
+import time
 from pathlib import Path
 
 import requests
@@ -35,7 +36,7 @@ def infer_owner(client_id):
     return f"{match.group(1)}@mozilla.com" if match else None
 
 
-def run_tui(argv):
+def run_tui(argv, refresh_seconds=300):
     """Run the one-shot inspector in a terminal, refreshing on demand."""
 
     def screen(window):
@@ -56,6 +57,7 @@ def run_tui(argv):
         selected = 0
         tracked_tasks = {}
         activity = "Loading pool activity..."
+        next_refresh = 0
 
         def show_activity(text):
             nonlocal activity
@@ -122,6 +124,8 @@ def run_tui(argv):
         show_activity("Loading pool activity... (Ctrl-C to quit)")
         window.refresh()
         refresh()
+        next_refresh = time.monotonic() + refresh_seconds
+        window.timeout(1000)
         while True:
             window.erase()
             height, width = window.getmaxyx()
@@ -138,7 +142,8 @@ def run_tui(argv):
                 draw(row, line, cyan)
             row = len(LOGO) + 1
             draw(row, "Idle pools | arrows select  w wake  e auto  r refresh  q quit", curses.A_BOLD)
-            draw(row + 1, f"● {activity}", curses.A_BOLD)
+            remaining = max(0, int(next_refresh - time.monotonic()))
+            draw(row + 1, f"● {activity} | auto-refresh in {remaining // 60}:{remaining % 60:02d}", curses.A_BOLD)
             available_rows = max(0, height - row - 4)
             for index, line in enumerate(lines[scroll : scroll + available_rows]):
                 attr = 0
@@ -156,6 +161,12 @@ def run_tui(argv):
             key = window.getch()
             if key in (ord("q"), ord("Q"), 3):
                 return
+            if time.monotonic() >= next_refresh:
+                refresh()
+                next_refresh = time.monotonic() + refresh_seconds
+                message = "Automatically refreshed."
+                if key == -1:
+                    continue
             if key == curses.KEY_DOWN:
                 selected = min(selected + 1, max(0, len(pools) - 1))
             elif key == curses.KEY_UP:
@@ -177,14 +188,19 @@ def run_tui(argv):
                 draw(height - 1, message)
                 window.refresh()
                 refresh()
+                next_refresh = time.monotonic() + refresh_seconds
                 scroll = 0
                 message = "Refreshed."
             elif key in (ord("e"), ord("E")):
                 message = "Submit the currently eligible batches? Press y to confirm."
                 draw(height - 1, message)
                 window.refresh()
-                if window.getch() in (ord("y"), ord("Y")):
+                window.timeout(-1)
+                confirmation = window.getch()
+                window.timeout(1000)
+                if confirmation in (ord("y"), ord("Y")):
                     refresh(execute=True)
+                    next_refresh = time.monotonic() + refresh_seconds
                     scroll = 0
                     message = "Submission finished. Press r to refresh."
                 else:
@@ -195,7 +211,10 @@ def run_tui(argv):
                 draw(height - 1, message)
                 window.clrtoeol()
                 window.refresh()
-                if window.getch() in (ord("y"), ord("Y")):
+                window.timeout(-1)
+                confirmation = window.getch()
+                window.timeout(1000)
+                if confirmation in (ord("y"), ord("Y")):
                     submitted, code = refresh(execute=True, manual_pool=pool)
                     if code:
                         message = f"Wake failed after submitting {submitted} tasks; scroll down for details."
@@ -307,6 +326,7 @@ def _main(argv=None, progress=None):
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--pool-idle-days", type=float, default=4)
     parser.add_argument("--phone-idle-hours", type=float, default=18)
+    parser.add_argument("--refresh-seconds", type=int, default=300, help="TUI refresh interval (default: 300 seconds)")
     parser.add_argument("--deadline-hours", type=float, default=2)
     parser.add_argument("--owner", help="Task owner email (inferred for Mozilla LDAP clients)")
     parser.add_argument("--no-tui", action="store_true", help="Print a noninteractive report")
@@ -319,11 +339,11 @@ def _main(argv=None, progress=None):
     args = parser.parse_args(argv)
     if args.manual and not args.pool:
         parser.error("--manual requires --pool")
-    if not args.no_tui and not args.execute and sys.stdin.isatty() and sys.stdout.isatty():
-        run_tui(argv)
-        return 0
-    if min(args.pool_idle_days, args.phone_idle_hours, args.deadline_hours) <= 0:
+    if min(args.pool_idle_days, args.phone_idle_hours, args.deadline_hours, args.refresh_seconds) <= 0:
         parser.error("cutoffs and deadline must be positive")
+    if not args.no_tui and not args.execute and sys.stdin.isatty() and sys.stdout.isatty():
+        run_tui(argv, refresh_seconds=args.refresh_seconds)
+        return 0
     with args.config.open() as stream:
         config = yaml.safe_load(stream)
     projects = config.get("projects", {})

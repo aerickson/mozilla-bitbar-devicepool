@@ -170,7 +170,9 @@ pools. Use the arrow keys to select a pool, `w` to manually wake it, `r` to
 refresh, Page Up/Down to scroll, `e` to submit automatically eligible batches,
 or `q` / Ctrl-C to quit. Manual wake ignores recent activity but still skips
 pools with pending or claimed tasks. Refresh to see the state and worker ID of
-tasks submitted in this session. Mozilla LDAP client IDs supply the task owner
+tasks submitted in this session. The view refreshes automatically every five
+minutes; use `--refresh-seconds` to change the interval. Automatic refresh never
+submits tasks. Mozilla LDAP client IDs supply the task owner
 email automatically; use `--owner EMAIL` to override it or for other clients. Use `--no-tui`
 for a plain report, and `--pool a55-alpha` to inspect one project. The command reads
 `~/.tc_token` by default; `--tc-token PATH` selects another credentials file.

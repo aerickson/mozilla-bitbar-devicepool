@@ -185,6 +185,37 @@ previous wake-up tasks. This is a one-shot command: it does not yet monitor
 coverage or retain cooldown state between invocations. List APIs are approximate,
 so simultaneous invocations could create duplicate batches.
 
-The credentials need `queue:get-task-queue`, `queue:pending-list`, and
-`queue:claimed-list` scopes for the target queues, as well as task-creation
-scopes when using `--execute`. A failed lookup prevents submission for that pool.
+### Wake-up client credentials and scopes
+
+The planned mld integration will use a dedicated client for all wake-up reads
+and submissions. Store its credentials in the private deployment environment
+file in 1Password, using these variables:
+
+```sh
+export WAKEUP_TC_CLIENT_ID='project/autophone/...'
+export WAKEUP_TC_ACCESS_TOKEN='...'
+```
+
+**These variables are planned, not yet implemented.** Currently `mld-wakeup`
+reads `~/.tc_token`, or the file supplied with `--tc-token`.
+
+The current wake-up task uses lowest priority, project `none`, scheduler `-`,
+no routes, and no task scopes. The following scopes cover the current queue
+and worker lookups, task status, and task creation for the LambdaTest queues:
+
+```text
+worker-manager:list-workers:proj-autophone/gecko-t-lambda-*
+queue:get-task-queue:proj-autophone/gecko-t-lambda-*
+queue:pending-list:proj-autophone/gecko-t-lambda-*
+queue:claimed-list:proj-autophone/gecko-t-lambda-*
+queue:status:*
+queue:create-task:lowest:proj-autophone/gecko-t-lambda-*
+queue:create-task:project:none
+queue:scheduler-id:-
+```
+
+The wildcard can be replaced with explicit worker types to restrict the
+client further. Task IDs are generated at submission, so task-status access
+uses `queue:status:*`. Confirm the effective scopes on the deployed Firefox CI
+client before enabling submissions. A failed lookup prevents submission for
+that pool.

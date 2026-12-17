@@ -36,6 +36,8 @@ journalctl -u lambdatest -f -n "${LINES_TO_SHOW}" | \
             print sprintf("%c[38;5;108m", 27) line reset
         } else if (line ~ /Wake-up/) {
             print sprintf("%c[38;5;183m", 27) line reset
+        } else if (line ~ /Reporter/) {
+            print sprintf("%c[38;5;217m", 27) line reset
         } else if (line ~ /Monitor/) {
             print cyan line reset
         } else if (line ~ /Launched/) {

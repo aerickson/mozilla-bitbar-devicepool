@@ -60,7 +60,7 @@ def format_activity(timestamp, now):
 
 def log_pool_decision(name, observation, decision, now):
     LOGGER.info(
-        "%-9s: %-37s pool=%-13s worker=%-13s pool_due=%s, phone_due=%s",
+        "%-9s: %-30s pool=%-13s worker=%-13s pool_due=%s, phone_due=%s",
         name,
         f"{decision},",
         f"{format_activity(observation['latest_pool'], now)},",

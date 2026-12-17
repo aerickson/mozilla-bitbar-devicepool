@@ -80,17 +80,24 @@ def test_scheduler_logs_specific_skip_reasons(monkeypatch, caplog):
     monkeypatch.setattr(
         ws,
         "inspect_pool",
-        Mock(side_effect=[observation(queued_work=3), observation(due=False, unknown=True)]),
+        Mock(side_effect=[observation(queued_work=3), observation(due=False)]),
     )
     with caplog.at_level(logging.INFO, logger=ws.__name__):
         service.check(NOW + dt.timedelta(hours=4))
     assert "alpha    : skipped: 3 pending/claimed" in caplog.text
-    assert "beta     : skipped: worker activity is unknown" in caplog.text
+    assert "beta     : skipped: recent activity" in caplog.text
     pool_logs = [r.getMessage() for r in caplog.records if ": skipped:" in r.getMessage()]
     assert len(pool_logs) == 2
     assert all("pool=" in line and "pool_due=" in line for line in pool_logs)
     assert pool_logs[0].index("pool=") == pool_logs[1].index("pool=")
     assert pool_logs[0].index("worker=") == pool_logs[1].index("worker=")
+
+
+def test_long_wakeup_decision_is_not_truncated(caplog):
+    decision = "skipped: worker activity is unknown"
+    with caplog.at_level(logging.INFO, logger=ws.__name__):
+        ws.log_pool_decision("alpha", observation(), decision, NOW)
+    assert decision in caplog.text
 
 
 def test_recovered_batch_blocks_other_pools(monkeypatch, caplog):

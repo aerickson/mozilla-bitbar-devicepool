@@ -15,6 +15,7 @@ from mozilla_bitbar_devicepool.lambdatest.wakeup import (
     PROVISIONER,
     format_activity,
     format_duration,
+    format_idle_reason,
     inspect_pool,
     make_task,
 )
@@ -54,7 +55,7 @@ def format_remaining(deadline, now):
 
 def log_pool_decision(name, observation, decision, now):
     LOGGER.info(
-        "%-9s: %-30s pool=%-13s worker=%-13s pool_due=%s, phone_due=%s",
+        "%-9s: %-48s pool=%-13s worker=%-13s pool_due=%s, phone_due=%s",
         name,
         f"{decision},",
         f"{format_activity(observation['latest_pool'], now)},",
@@ -189,9 +190,9 @@ class WakeupScheduler:
                 remaining = format_remaining(self.started_at + STARTUP_GRACE, now)
                 log_pool_decision(name, observation, f"skipped: startup grace ({remaining})", now)
                 continue
-            decision = f"{'would' if self.mode == 'log-only' else 'planned:'} submit {len(devices)} tasks"
-            if in_grace:
-                decision += " after startup grace"
+            action = "would submit" if self.mode == "log-only" else "planned:"
+            reason = format_idle_reason(observation["latest_pool"], now, PHONE_IDLE)
+            decision = f"{action} {len(devices)} tasks ({reason})"
             log_pool_decision(name, observation, decision, now)
             candidates.append((name, worker_type, devices))
 

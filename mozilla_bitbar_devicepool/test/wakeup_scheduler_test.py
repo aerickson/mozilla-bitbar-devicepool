@@ -224,7 +224,21 @@ def test_recovered_batch_does_not_block_other_pools(monkeypatch, caplog):
         service.check(NOW + dt.timedelta(hours=4))
     assert service.client.tc_queue.createTask.call_count == 1
     assert service.batches["alpha"] == {"existing"}
-    assert "beta     : planned: submit 1 tasks," in caplog.text
+    assert "beta     : planned: 1 tasks (no activity record)," in caplog.text
+
+
+def test_due_log_explains_cutoff_and_aligns_with_recent_pool(monkeypatch, caplog):
+    service = scheduler("log-only")
+    now = NOW + dt.timedelta(hours=24)
+    due = observation(latest_pool=now - dt.timedelta(hours=23, minutes=41))
+    recent = observation(due=False, phone_due=False, latest_pool=now - dt.timedelta(minutes=6))
+    monkeypatch.setattr(ws, "inspect_pool", Mock(side_effect=[due, recent]))
+    with caplog.at_level(logging.INFO, logger=ws.__name__):
+        service.check(now)
+    lines = [record.getMessage() for record in caplog.records if "pool_due=" in record.getMessage()]
+    assert "would submit 2 tasks (5h 41m past 18h cutoff)" in lines[0]
+    assert "skipped: recent activity" in lines[1]
+    assert lines[0].index("pool=") == lines[1].index("pool=")
 
 
 def test_failed_batch_cools_down_but_allows_another_pool(monkeypatch):

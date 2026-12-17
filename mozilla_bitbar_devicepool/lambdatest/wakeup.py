@@ -61,6 +61,16 @@ def format_activity(timestamp, now):
     return f"in {age}" if seconds < 0 else f"{age} ago"
 
 
+def format_idle_reason(last_activity, now, cutoff):
+    """Describe why activity is due against the configured idle cutoff."""
+    if last_activity is None:
+        return "no activity record"
+    overdue = now - last_activity - cutoff
+    overdue_minutes = max(0, int(overdue.total_seconds() // 60))
+    cutoff_hours = cutoff.total_seconds() / 3600
+    return f"{format_duration(overdue_minutes)} past {cutoff_hours:g}h cutoff"
+
+
 def run_tui(argv, refresh_seconds=300):
     """Run the one-shot inspector in a terminal, refreshing on demand."""
 
@@ -440,12 +450,8 @@ def _main(argv=None, progress=None):
             else:
                 if args.manual:
                     reason = "manual wake"
-                elif result["latest_pool"] is None:
-                    reason = "no activity record"
                 else:
-                    overdue = now - result["latest_pool"] - dt.timedelta(hours=args.phone_idle_hours)
-                    overdue_minutes = max(0, int(overdue.total_seconds() // 60))
-                    reason = f"{format_duration(overdue_minutes)} past the {args.phone_idle_hours:g}h idle cutoff"
+                    reason = format_idle_reason(result["latest_pool"], now, dt.timedelta(hours=args.phone_idle_hours))
                 print(
                     f"  {'submit' if args.execute else 'would submit'} {len(devices)} concurrent sleep 60 tasks "
                     f"({reason})"

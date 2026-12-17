@@ -97,7 +97,7 @@ def test_due_pool_reports_how_far_past_cutoff(tmp_path, monkeypatch, capsys):
     client = client_with([{"workerId": "phone1", "lastDateActive": last_seen}], last_seen)
     monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.TaskclusterClient", lambda **_: client)
     assert main(["--config", str(config)]) == 0
-    assert "would submit 1 concurrent sleep 60 tasks (7m past the 18h idle cutoff)" in capsys.readouterr().out
+    assert "would submit 1 concurrent sleep 60 tasks (7m past 18h cutoff)" in capsys.readouterr().out
 
 
 def test_manual_wake_bypasses_recent_activity(tmp_path, monkeypatch, capsys):

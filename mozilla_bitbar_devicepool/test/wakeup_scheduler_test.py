@@ -85,15 +85,20 @@ def test_scheduler_logs_specific_skip_reasons(monkeypatch, caplog):
         service.check(NOW + dt.timedelta(hours=4))
     assert "alpha: skipped: 3 tasks pending or claimed" in caplog.text
     assert "beta: skipped: worker activity is unknown" in caplog.text
+    pool_logs = [r.getMessage() for r in caplog.records if ": skipped:" in r.getMessage()]
+    assert len(pool_logs) == 2
+    assert all("; pool=" in line and "; pool_due=" in line for line in pool_logs)
 
 
-def test_recovered_batch_blocks_other_pools(monkeypatch):
+def test_recovered_batch_blocks_other_pools(monkeypatch, caplog):
     service = scheduler()
     monkeypatch.setattr(ws, "inspect_pool", Mock(side_effect=[observation(outstanding=["existing"]), observation()]))
     service.client.tc_queue.status.return_value = {"status": {"state": "running", "runs": []}}
-    service.check(NOW + dt.timedelta(hours=4))
+    with caplog.at_level(logging.INFO, logger=ws.__name__):
+        service.check(NOW + dt.timedelta(hours=4))
     service.client.tc_queue.createTask.assert_not_called()
     assert service.batches == {"alpha": {"existing"}}
+    assert "beta: skipped: another wake-up batch is outstanding; pool=" in caplog.text
 
 
 def test_failed_batch_cools_down_but_allows_another_pool(monkeypatch):
@@ -108,11 +113,13 @@ def test_failed_batch_cools_down_but_allows_another_pool(monkeypatch):
     assert set(service.batches) == {"beta"}
 
 
-def test_any_scan_failure_blocks_all_submissions(monkeypatch):
+def test_any_scan_failure_blocks_all_submissions(monkeypatch, caplog):
     service = scheduler()
     monkeypatch.setattr(ws, "inspect_pool", Mock(side_effect=[requests.ConnectionError("offline"), observation()]))
-    service.check(NOW + dt.timedelta(hours=4))
+    with caplog.at_level(logging.INFO, logger=ws.__name__):
+        service.check(NOW + dt.timedelta(hours=4))
     service.client.tc_queue.createTask.assert_not_called()
+    assert "beta: skipped: another pool could not be inspected; pool=" in caplog.text
 
 
 def test_missing_credentials_do_not_fall_back(monkeypatch):

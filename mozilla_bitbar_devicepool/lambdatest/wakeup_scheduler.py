@@ -56,6 +56,18 @@ def format_activity(timestamp, now):
     return f"{relative} ({timestamp.astimezone(dt.timezone.utc):%Y-%m-%d %H:%M UTC})"
 
 
+def log_pool_decision(name, observation, decision, now):
+    LOGGER.info(
+        "%s: %s; pool=%s, worker=%s; pool_due=%s, phone_due=%s",
+        name,
+        decision,
+        format_activity(observation["latest_pool"], now),
+        format_activity(observation["latest_worker"], now),
+        "yes" if observation["pool_due"] else "no",
+        "yes" if observation["phone_due"] else "no",
+    )
+
+
 class WakeupScheduler:
     """One scheduler per mld process; task and cooldown state is in memory."""
 
@@ -98,18 +110,12 @@ class WakeupScheduler:
                 errors = True
                 continue
             observations.append((name, worker_type, devices, observation))
-            LOGGER.info(
-                "%s: pool=%s, worker=%s; pool_due=%s, phone_due=%s",
-                name,
-                format_activity(observation["latest_pool"], now),
-                format_activity(observation["latest_worker"], now),
-                "yes" if observation["pool_due"] else "no",
-                "yes" if observation["phone_due"] else "no",
-            )
             if observation["outstanding"]:
                 self.batches.setdefault(name, set()).update(observation["outstanding"])
         # A failed scan could hide an existing wake-up batch. Do not submit another.
         if errors:
+            for name, _, _, observation in observations:
+                log_pool_decision(name, observation, "skipped: another pool could not be inspected", now)
             return
 
         active = False
@@ -130,6 +136,8 @@ class WakeupScheduler:
                         raise
             except (TaskclusterFailure, requests.RequestException, KeyError) as exc:
                 LOGGER.warning("%s: cannot check batch status: %s", name, exc)
+                for pool_name, _, _, observation in observations:
+                    log_pool_decision(pool_name, observation, "skipped: batch status could not be checked", now)
                 return
             if any(status.get("state") not in TERMINAL_STATES for status in statuses):
                 active = True
@@ -150,41 +158,43 @@ class WakeupScheduler:
             for task_id in task_ids:
                 self.uncertain_until.pop(task_id, None)
             del self.batches[name]
-        if active:
-            LOGGER.info("Batch already outstanding; no other pool will be started")
-            return
-
+        started_batch = False
         for name, worker_type, devices, observation in observations:
             if self.shutdown_event.is_set():
                 return
             if observation["queued_work"]:
-                LOGGER.info("%s: skipped: %d tasks pending or claimed", name, observation["queued_work"])
-                continue
-            if observation["outstanding"]:
-                LOGGER.info("%s: skipped: wake-up tasks pending or claimed", name)
-                continue
-            if observation.get("unknown"):
-                LOGGER.info("%s: skipped: worker activity is unknown", name)
-                continue
-            if not observation["due"]:
-                LOGGER.info("%s: skipped: recent activity", name)
-                continue
-            if now < self.cooldown_until.get(name, now):
-                LOGGER.info("%s: cooling down until %s", name, self.cooldown_until[name])
-                continue
-            if in_grace:
-                LOGGER.info(
-                    "%s: %d tasks due, but startup grace prevents submission until %s",
-                    name,
-                    len(devices),
-                    self.started_at + STARTUP_GRACE,
+                log_pool_decision(
+                    name, observation, f"skipped: {observation['queued_work']} tasks pending or claimed", now
                 )
                 continue
-            LOGGER.info("%s: %s submit %d tasks", name, "would" if self.mode == "log-only" else "will", len(devices))
+            if observation["outstanding"]:
+                log_pool_decision(name, observation, "skipped: wake-up tasks pending or claimed", now)
+                continue
+            if observation.get("unknown"):
+                log_pool_decision(name, observation, "skipped: worker activity is unknown", now)
+                continue
+            if not observation["due"]:
+                log_pool_decision(name, observation, "skipped: recent activity", now)
+                continue
+            if active or started_batch:
+                log_pool_decision(name, observation, "skipped: another wake-up batch is outstanding", now)
+                continue
+            if now < self.cooldown_until.get(name, now):
+                log_pool_decision(name, observation, f"skipped: cooling down until {self.cooldown_until[name]}", now)
+                continue
+            if in_grace:
+                log_pool_decision(
+                    name, observation, f"skipped: startup grace until {self.started_at + STARTUP_GRACE}", now
+                )
+                continue
+            log_pool_decision(
+                name, observation, f"{'would' if self.mode == 'log-only' else 'will'} submit {len(devices)} tasks", now
+            )
             if self.mode == "log-only":
                 continue
             batch_name = now.strftime("%Y%m%dT%H%M%SZ")
             self.batches[name] = set()
+            started_batch = True
             try:
                 for index in range(len(devices)):
                     if self.shutdown_event.is_set():
@@ -201,5 +211,4 @@ class WakeupScheduler:
             except (TaskclusterFailure, requests.RequestException, ValueError, KeyError) as exc:
                 LOGGER.warning("%s: submission failed: %s", name, exc)
                 self.cooldown_until[name] = now + FAILURE_COOLDOWN
-            # Start at most one pool per check, even after a partial submission.
-            return
+            # Continue logging other pools, but do not start another batch.

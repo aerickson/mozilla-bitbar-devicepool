@@ -37,32 +37,34 @@ def wakeup_client_from_environment():
 
 
 def format_activity(timestamp, now):
-    """Describe an activity age while retaining its UTC reference time."""
+    """Describe an activity age using at most two nonzero elapsed-time units."""
     if timestamp is None:
         return "unknown"
     seconds = (now - timestamp).total_seconds()
     minutes = int(abs(seconds) // 60)
     days, minutes = divmod(minutes, 24 * 60)
+    years, days = divmod(days, 365)
     hours, minutes = divmod(minutes, 60)
     parts = []
+    if years:
+        parts.append(f"{years}y")
     if days:
         parts.append(f"{days}d")
     if hours:
         parts.append(f"{hours}h")
     if minutes or not parts:
         parts.append(f"{minutes}m")
-    age = " ".join(parts)
-    relative = f"in {age}" if seconds < 0 else f"{age} ago"
-    return f"{relative} ({timestamp.astimezone(dt.timezone.utc):%Y-%m-%d %H:%M UTC})"
+    age = " ".join(parts[:2])
+    return f"in {age}" if seconds < 0 else f"{age} ago"
 
 
 def log_pool_decision(name, observation, decision, now):
     LOGGER.info(
-        "%s: %s; pool=%s, worker=%s; pool_due=%s, phone_due=%s",
+        "%-9s: %-37s pool=%-13s worker=%-13s pool_due=%s, phone_due=%s",
         name,
-        decision,
-        format_activity(observation["latest_pool"], now),
-        format_activity(observation["latest_worker"], now),
+        f"{decision},",
+        f"{format_activity(observation['latest_pool'], now)},",
+        f"{format_activity(observation['latest_worker'], now)},",
         "yes" if observation["pool_due"] else "no",
         "yes" if observation["phone_due"] else "no",
     )

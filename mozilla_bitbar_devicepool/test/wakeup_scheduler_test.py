@@ -67,11 +67,12 @@ def test_scheduler_messages_use_mld_header(monkeypatch, caplog):
     assert all(record.getMessage().startswith("[ Wake-up      ] ") for record in caplog.records)
 
 
-def test_activity_ages_and_reference_times():
+def test_activity_ages_use_at_most_two_units():
     assert ws.format_activity(None, NOW) == "unknown"
-    assert ws.format_activity(NOW - dt.timedelta(hours=10, minutes=5), NOW) == "10h 5m ago (2026-12-15 13:55 UTC)"
-    assert ws.format_activity(NOW - dt.timedelta(days=2, minutes=3), NOW) == "2d 3m ago (2026-12-13 23:57 UTC)"
-    assert ws.format_activity(NOW + dt.timedelta(minutes=2), NOW) == "in 2m (2026-12-16 00:02 UTC)"
+    assert ws.format_activity(NOW - dt.timedelta(hours=10, minutes=5), NOW) == "10h 5m ago"
+    assert ws.format_activity(NOW - dt.timedelta(days=2, hours=4, minutes=3), NOW) == "2d 4h ago"
+    assert ws.format_activity(NOW - dt.timedelta(days=367, hours=4), NOW) == "1y 2d ago"
+    assert ws.format_activity(NOW + dt.timedelta(minutes=2), NOW) == "in 2m"
 
 
 def test_scheduler_logs_specific_skip_reasons(monkeypatch, caplog):
@@ -83,11 +84,13 @@ def test_scheduler_logs_specific_skip_reasons(monkeypatch, caplog):
     )
     with caplog.at_level(logging.INFO, logger=ws.__name__):
         service.check(NOW + dt.timedelta(hours=4))
-    assert "alpha: skipped: 3 tasks pending or claimed" in caplog.text
-    assert "beta: skipped: worker activity is unknown" in caplog.text
+    assert "alpha    : skipped: 3 tasks pending or claimed" in caplog.text
+    assert "beta     : skipped: worker activity is unknown" in caplog.text
     pool_logs = [r.getMessage() for r in caplog.records if ": skipped:" in r.getMessage()]
     assert len(pool_logs) == 2
-    assert all("; pool=" in line and "; pool_due=" in line for line in pool_logs)
+    assert all("pool=" in line and "pool_due=" in line for line in pool_logs)
+    assert pool_logs[0].index("pool=") == pool_logs[1].index("pool=")
+    assert pool_logs[0].index("worker=") == pool_logs[1].index("worker=")
 
 
 def test_recovered_batch_blocks_other_pools(monkeypatch, caplog):
@@ -98,7 +101,7 @@ def test_recovered_batch_blocks_other_pools(monkeypatch, caplog):
         service.check(NOW + dt.timedelta(hours=4))
     service.client.tc_queue.createTask.assert_not_called()
     assert service.batches == {"alpha": {"existing"}}
-    assert "beta: skipped: another wake-up batch is outstanding; pool=" in caplog.text
+    assert "beta     : skipped: another wake-up batch is outstanding," in caplog.text
 
 
 def test_failed_batch_cools_down_but_allows_another_pool(monkeypatch):
@@ -119,7 +122,7 @@ def test_any_scan_failure_blocks_all_submissions(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=ws.__name__):
         service.check(NOW + dt.timedelta(hours=4))
     service.client.tc_queue.createTask.assert_not_called()
-    assert "beta: skipped: another pool could not be inspected; pool=" in caplog.text
+    assert "beta     : skipped: another pool could not be inspected," in caplog.text
 
 
 def test_missing_credentials_do_not_fall_back(monkeypatch):

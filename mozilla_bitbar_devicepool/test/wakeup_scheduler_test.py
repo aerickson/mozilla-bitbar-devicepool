@@ -172,6 +172,19 @@ def test_activity_ages_use_at_most_two_units():
     assert ws.format_activity(NOW - dt.timedelta(days=2, hours=4, minutes=3), NOW) == "2d 4h ago"
     assert ws.format_activity(NOW - dt.timedelta(days=367, hours=4), NOW) == "1y 2d ago"
     assert ws.format_activity(NOW + dt.timedelta(minutes=2), NOW) == "in 2m"
+    assert ws.format_remaining(NOW + dt.timedelta(seconds=1), NOW) == "1m left"
+    assert ws.format_remaining(NOW + dt.timedelta(hours=1, minutes=5), NOW) == "1h 5m left"
+
+
+def test_submit_mode_logs_humanized_grace_and_cooldown(monkeypatch, caplog):
+    service = scheduler()
+    monkeypatch.setattr(ws, "inspect_pool", Mock(return_value=observation()))
+    service.cooldown_until["beta"] = NOW + dt.timedelta(hours=2)
+    with caplog.at_level(logging.INFO, logger=ws.__name__):
+        service.check(NOW + dt.timedelta(minutes=10))
+    assert "alpha    : skipped: startup grace (50m left)" in caplog.text
+    assert "beta     : skipped: cooldown (1h 50m left)" in caplog.text
+    service.client.tc_queue.createTask.assert_not_called()
 
 
 def test_scheduler_logs_specific_skip_reasons(monkeypatch, caplog):

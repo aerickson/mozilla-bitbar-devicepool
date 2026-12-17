@@ -39,12 +39,8 @@ def wakeup_client_from_environment():
     return TaskclusterClient(credentials={"clientId": client_id, "accessToken": token})
 
 
-def format_activity(timestamp, now):
-    """Describe an activity age using at most two nonzero elapsed-time units."""
-    if timestamp is None:
-        return "unknown"
-    seconds = (now - timestamp).total_seconds()
-    minutes = int(abs(seconds) // 60)
+def format_duration(minutes):
+    """Format whole minutes using at most two nonzero elapsed-time units."""
     days, minutes = divmod(minutes, 24 * 60)
     years, days = divmod(days, 365)
     hours, minutes = divmod(minutes, 60)
@@ -57,8 +53,22 @@ def format_activity(timestamp, now):
         parts.append(f"{hours}h")
     if minutes or not parts:
         parts.append(f"{minutes}m")
-    age = " ".join(parts[:2])
+    return " ".join(parts[:2])
+
+
+def format_activity(timestamp, now):
+    """Describe an activity age using at most two nonzero elapsed-time units."""
+    if timestamp is None:
+        return "unknown"
+    seconds = (now - timestamp).total_seconds()
+    age = format_duration(int(abs(seconds) // 60))
     return f"in {age}" if seconds < 0 else f"{age} ago"
+
+
+def format_remaining(deadline, now):
+    """Round remaining time up so a positive wait never appears as zero."""
+    minutes = math.ceil(max(0, (deadline - now).total_seconds()) / 60)
+    return f"{format_duration(minutes)} left"
 
 
 def log_pool_decision(name, observation, decision, now):
@@ -162,7 +172,11 @@ class WakeupScheduler:
                 )
             if not workers:
                 self.cooldown_until[name] = now + FAILURE_COOLDOWN
-                LOGGER.warning("%s: no workers reached; retry after %s", name, self.cooldown_until[name])
+                LOGGER.warning(
+                    "%s: no workers reached; retry in %s",
+                    name,
+                    format_duration(int(FAILURE_COOLDOWN.total_seconds() // 60)),
+                )
             for task_id in task_ids:
                 self.uncertain_until.pop(task_id, None)
             del self.batches[name]
@@ -187,12 +201,12 @@ class WakeupScheduler:
                 log_pool_decision(name, observation, "skipped: own batch active or status unknown", now)
                 continue
             if now < self.cooldown_until.get(name, now):
-                log_pool_decision(name, observation, f"skipped: cooling down until {self.cooldown_until[name]}", now)
+                remaining = format_remaining(self.cooldown_until[name], now)
+                log_pool_decision(name, observation, f"skipped: cooldown ({remaining})", now)
                 continue
             if in_grace and self.mode != "log-only":
-                log_pool_decision(
-                    name, observation, f"skipped: startup grace until {self.started_at + STARTUP_GRACE}", now
-                )
+                remaining = format_remaining(self.started_at + STARTUP_GRACE, now)
+                log_pool_decision(name, observation, f"skipped: startup grace ({remaining})", now)
                 continue
             decision = f"{'would' if self.mode == 'log-only' else 'planned:'} submit {len(devices)} tasks"
             if in_grace:

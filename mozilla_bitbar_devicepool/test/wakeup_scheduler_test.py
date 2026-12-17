@@ -82,8 +82,8 @@ def test_log_only_reports_plan_without_waiting_or_submitting(monkeypatch, caplog
         service.check(NOW + dt.timedelta(minutes=10))
     service.client.tc_queue.createTask.assert_not_called()
     assert not service.shutdown_event.waits
-    assert "2 pools due (3 tasks): would start alpha (2 tasks) after startup grace" in caplog.text
-    assert "later starts at least 5m apart, last about 5m after first" in caplog.text
+    assert "2 pools, 3 tasks due; would start alpha (2) in 50m (startup grace)" in caplog.text
+    assert "then every 5m; last ~5m later" in caplog.text
 
 
 def test_rechecks_pool_after_wait_and_skips_new_work(monkeypatch):

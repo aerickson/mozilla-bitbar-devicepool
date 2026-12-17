@@ -2,6 +2,7 @@
 
 import datetime as dt
 import logging
+import math
 import os
 import time
 
@@ -203,17 +204,15 @@ class WakeupScheduler:
             return
         first_name, _, first_devices = candidates[0]
         remaining_minutes = (len(candidates) - 1) * POOL_START_SPACING_SECONDS // 60
-        when = f" after startup grace until {self.started_at + STARTUP_GRACE}" if in_grace else " now"
-        LOGGER.info(
-            "%d pools due (%d tasks): %s start %s (%d tasks)%s; later starts at least 5m apart, last about %dm after first",
-            len(candidates),
-            sum(len(devices) for _, _, devices in candidates),
-            "would" if self.mode == "log-only" else "planning to",
-            first_name,
-            len(first_devices),
-            when,
-            remaining_minutes,
+        grace_minutes = math.ceil((self.started_at + STARTUP_GRACE - now).total_seconds() / 60) if in_grace else 0
+        when = f"in {grace_minutes}m (startup grace)" if in_grace else "now"
+        summary = (
+            f"{len(candidates)} pools, {sum(len(devices) for _, _, devices in candidates)} tasks due; "
+            f"{'would' if self.mode == 'log-only' else 'plan to'} start {first_name} ({len(first_devices)}) {when}"
         )
+        if len(candidates) > 1:
+            summary += f", then every 5m; last ~{remaining_minutes}m later"
+        LOGGER.info("%s", summary)
         if self.mode == "log-only":
             return
 

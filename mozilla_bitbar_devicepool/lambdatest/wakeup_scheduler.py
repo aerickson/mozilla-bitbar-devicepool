@@ -165,9 +165,7 @@ class WakeupScheduler:
             if self.shutdown_event.is_set():
                 return
             if observation["queued_work"]:
-                log_pool_decision(
-                    name, observation, f"skipped: {observation['queued_work']} tasks pending or claimed", now
-                )
+                log_pool_decision(name, observation, f"skipped: {observation['queued_work']} pending/claimed", now)
                 continue
             if observation["outstanding"]:
                 log_pool_decision(name, observation, "skipped: wake-up tasks pending or claimed", now)

@@ -84,7 +84,7 @@ def test_scheduler_logs_specific_skip_reasons(monkeypatch, caplog):
     )
     with caplog.at_level(logging.INFO, logger=ws.__name__):
         service.check(NOW + dt.timedelta(hours=4))
-    assert "alpha    : skipped: 3 tasks pending or claimed" in caplog.text
+    assert "alpha    : skipped: 3 pending/claimed" in caplog.text
     assert "beta     : skipped: worker activity is unknown" in caplog.text
     pool_logs = [r.getMessage() for r in caplog.records if ": skipped:" in r.getMessage()]
     assert len(pool_logs) == 2

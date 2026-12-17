@@ -36,6 +36,20 @@ from mozilla_bitbar_devicepool.util import misc
 # TODO: start using `logger = logging.getLogger(__name__)` or set a name for the logger (vs root logger)
 
 
+def format_queue_counts(counts, elapsed_seconds):
+    """Format queue counts with the common LambdaTest worker-type prefix shown once."""
+    prefix = "gecko-t-lambda-"
+    has_prefix = any(worker_type.startswith(prefix) for worker_type in counts)
+    labels = {worker_type: worker_type.removeprefix(prefix) for worker_type in counts}
+    # Keep full names if shortening would make two distinct worker types ambiguous.
+    if len(set(labels.values())) != len(labels):
+        has_prefix = False
+        labels = {worker_type: worker_type for worker_type in counts}
+    context = f"{prefix}, " if has_prefix else ""
+    details = ", ".join(f"{labels[worker_type]}={count}" for worker_type, count in counts.items())
+    return f"Queue counts ({context}{elapsed_seconds:.1f}s): {details}"
+
+
 class TestRunManagerLT(object):
     """Test Run Manager for LambdaTest"""
 
@@ -249,9 +263,7 @@ class TestRunManagerLT(object):
             elapsed_time = end_time - start_time
 
             # format queue count message
-            elapsed_time_str = f"{elapsed_time:.1f}s"
-            formatted_wttcd = str(worker_type_to_count_dict).strip("{}").replace("'", "")
-            logging.info(f"{logging_header} Queue counts ({elapsed_time_str}): {formatted_wttcd}")
+            logging.info(f"{logging_header} {format_queue_counts(worker_type_to_count_dict, elapsed_time)}")
 
             # format quarantine message
             quarantine_string = ""

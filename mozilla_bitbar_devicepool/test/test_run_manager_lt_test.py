@@ -1,6 +1,16 @@
 import pytest
 
-from mozilla_bitbar_devicepool.test_run_manager_lt import TestRunManagerLT
+from mozilla_bitbar_devicepool.test_run_manager_lt import TestRunManagerLT, format_queue_counts
+
+
+def test_format_queue_counts_shortens_only_lambdatest_prefix():
+    counts = {"gecko-t-lambda-perf-a55": 3, "other-worker": 1}
+    assert format_queue_counts(counts, 0.2) == "Queue counts (gecko-t-lambda-, 0.2s): perf-a55=3, other-worker=1"
+
+
+def test_format_queue_counts_keeps_full_names_on_collision():
+    counts = {"gecko-t-lambda-perf-a55": 3, "perf-a55": 1}
+    assert format_queue_counts(counts, 0) == "Queue counts (0.0s): gecko-t-lambda-perf-a55=3, perf-a55=1"
 
 
 @pytest.fixture

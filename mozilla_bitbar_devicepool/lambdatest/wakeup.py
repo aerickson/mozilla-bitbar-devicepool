@@ -345,7 +345,11 @@ def make_task(queue_id, name, owner, now, deadline_hours):
         "expires": iso(now + dt.timedelta(days=7)),
         "metadata": {
             "name": name,
-            "description": "Wake an idle LambdaTest device pool",
+            "description": (
+                "Android devicepool submits this short task to bring an idle worker online and keep its pool "
+                "and worker records visible in Taskcluster. It sleeps for 60 seconds and runs no tests. "
+                "[About this feature](https://github.com/mozilla-platform-ops/mozilla-bitbar-devicepool/blob/master/README.lt.md#idle-pool-wake-up-experimental)."
+            ),
             "owner": owner,
             "source": "https://github.com/mozilla-platform-ops/mozilla-bitbar-devicepool",
         },

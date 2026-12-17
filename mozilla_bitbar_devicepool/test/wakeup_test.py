@@ -55,6 +55,8 @@ def test_wakeup_task_has_bounded_work():
     assert task["payload"]["command"] == [["sleep", "60"]]
     assert task["retries"] == 0
     assert task["deadline"] == "2026-12-16T02:00:00Z"
+    assert "runs no tests" in task["metadata"]["description"]
+    assert "README.lt.md#idle-pool-wake-up-experimental" in task["metadata"]["description"]
 
 
 def test_infer_owner_only_for_mozilla_ldap():

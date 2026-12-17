@@ -72,8 +72,32 @@ def test_dry_run_reports_batch_without_submitting(tmp_path, monkeypatch, capsys)
     client.tc_queue.createTask = Mock()
     monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.TaskclusterClient", lambda **_: client)
     assert main(["--config", str(config)]) == 0
-    assert "would submit 2 concurrent sleep 60 tasks" in capsys.readouterr().out
+    assert "would submit 2 concurrent sleep 60 tasks (no activity record)" in capsys.readouterr().out
     client.tc_queue.createTask.assert_not_called()
+
+
+def test_pool_report_shows_human_readable_activity_ages(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.yml"
+    config.write_text(
+        "projects:\n  defaults: {}\n  alpha:\n    TC_WORKER_TYPE: alpha\ndevice_groups:\n  alpha:\n    phone1: null\n"
+    )
+    recent = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=10, seconds=10)).isoformat()
+    client = client_with([{"workerId": "phone1", "lastDateActive": recent}], recent)
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.TaskclusterClient", lambda **_: client)
+    assert main(["--config", str(config)]) == 0
+    assert "pool activity=10m ago, worker activity=10m ago" in capsys.readouterr().out
+
+
+def test_due_pool_reports_how_far_past_cutoff(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.yml"
+    config.write_text(
+        "projects:\n  defaults: {}\n  alpha:\n    TC_WORKER_TYPE: alpha\ndevice_groups:\n  alpha:\n    phone1: null\n"
+    )
+    last_seen = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=18, minutes=7, seconds=10)).isoformat()
+    client = client_with([{"workerId": "phone1", "lastDateActive": last_seen}], last_seen)
+    monkeypatch.setattr("mozilla_bitbar_devicepool.lambdatest.wakeup.TaskclusterClient", lambda **_: client)
+    assert main(["--config", str(config)]) == 0
+    assert "would submit 1 concurrent sleep 60 tasks (7m past the 18h idle cutoff)" in capsys.readouterr().out
 
 
 def test_manual_wake_bypasses_recent_activity(tmp_path, monkeypatch, capsys):
@@ -89,7 +113,9 @@ def test_manual_wake_bypasses_recent_activity(tmp_path, monkeypatch, capsys):
     args = ["--config", str(config), "--pool", "alpha", "--manual", "--execute", "--owner", "test@example.com"]
     assert main(args) == 0
     assert client.tc_queue.createTask.call_count == 2
-    assert "submitted" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "submitted" in output
+    assert "(manual wake)" in output
 
 
 def test_partial_counts_only_configured_workers(tmp_path, monkeypatch, capsys):

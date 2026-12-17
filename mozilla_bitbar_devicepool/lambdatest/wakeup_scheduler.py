@@ -10,7 +10,14 @@ import requests
 import taskcluster
 from taskcluster.exceptions import TaskclusterFailure
 
-from mozilla_bitbar_devicepool.lambdatest.wakeup import NAME_PREFIX, PROVISIONER, inspect_pool, make_task
+from mozilla_bitbar_devicepool.lambdatest.wakeup import (
+    NAME_PREFIX,
+    PROVISIONER,
+    format_activity,
+    format_duration,
+    inspect_pool,
+    make_task,
+)
 from mozilla_bitbar_devicepool.taskcluster_client import TaskclusterClient
 
 
@@ -37,32 +44,6 @@ def wakeup_client_from_environment():
     if not client_id or not token:
         raise ValueError("WAKEUP_TC_CLIENT_ID and WAKEUP_TC_ACCESS_TOKEN are required")
     return TaskclusterClient(credentials={"clientId": client_id, "accessToken": token})
-
-
-def format_duration(minutes):
-    """Format whole minutes using at most two nonzero elapsed-time units."""
-    days, minutes = divmod(minutes, 24 * 60)
-    years, days = divmod(days, 365)
-    hours, minutes = divmod(minutes, 60)
-    parts = []
-    if years:
-        parts.append(f"{years}y")
-    if days:
-        parts.append(f"{days}d")
-    if hours:
-        parts.append(f"{hours}h")
-    if minutes or not parts:
-        parts.append(f"{minutes}m")
-    return " ".join(parts[:2])
-
-
-def format_activity(timestamp, now):
-    """Describe an activity age using at most two nonzero elapsed-time units."""
-    if timestamp is None:
-        return "unknown"
-    seconds = (now - timestamp).total_seconds()
-    age = format_duration(int(abs(seconds) // 60))
-    return f"in {age}" if seconds < 0 else f"{age} ago"
 
 
 def format_remaining(deadline, now):

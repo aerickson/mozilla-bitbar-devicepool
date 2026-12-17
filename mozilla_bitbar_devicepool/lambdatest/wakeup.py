@@ -35,6 +35,32 @@ def infer_owner(client_id):
     return f"{match.group(1)}@mozilla.com" if match else None
 
 
+def format_duration(minutes):
+    """Format whole minutes using at most two nonzero elapsed-time units."""
+    days, minutes = divmod(minutes, 24 * 60)
+    years, days = divmod(days, 365)
+    hours, minutes = divmod(minutes, 60)
+    parts = []
+    if years:
+        parts.append(f"{years}y")
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}h")
+    if minutes or not parts:
+        parts.append(f"{minutes}m")
+    return " ".join(parts[:2])
+
+
+def format_activity(timestamp, now):
+    """Describe an activity age using at most two nonzero elapsed-time units."""
+    if timestamp is None:
+        return "unknown"
+    seconds = (now - timestamp).total_seconds()
+    age = format_duration(int(abs(seconds) // 60))
+    return f"in {age}" if seconds < 0 else f"{age} ago"
+
+
 def run_tui(argv, refresh_seconds=300):
     """Run the one-shot inspector in a terminal, refreshing on demand."""
 
@@ -399,8 +425,8 @@ def _main(argv=None, progress=None):
             partial = " [PARTIAL]" if 0 < visible_count < len(configured_ids) else ""
             print(
                 f"{name}: {len(configured_ids)} configured, {visible_count} visible;{partial} "
-                f"pool activity={result['latest_pool'] or 'unknown'}, "
-                f"worker activity={result['latest_worker'] or 'unknown'}"
+                f"pool activity={format_activity(result['latest_pool'], now)}, "
+                f"worker activity={format_activity(result['latest_worker'], now)}"
             )
             if result["outstanding"]:
                 print(f"  skip: {len(result['outstanding'])} wake-up tasks pending or claimed")
@@ -412,7 +438,18 @@ def _main(argv=None, progress=None):
                 coverage_note = "" if visible_count == len(configured_ids) else " (incomplete visibility)"
                 print(f"  skip: pool has recent worker activity{coverage_note}")
             else:
-                print(f"  {'submit' if args.execute else 'would submit'} {len(devices)} concurrent sleep 60 tasks")
+                if args.manual:
+                    reason = "manual wake"
+                elif result["latest_pool"] is None:
+                    reason = "no activity record"
+                else:
+                    overdue = now - result["latest_pool"] - dt.timedelta(hours=args.phone_idle_hours)
+                    overdue_minutes = max(0, int(overdue.total_seconds() // 60))
+                    reason = f"{format_duration(overdue_minutes)} past the {args.phone_idle_hours:g}h idle cutoff"
+                print(
+                    f"  {'submit' if args.execute else 'would submit'} {len(devices)} concurrent sleep 60 tasks "
+                    f"({reason})"
+                )
                 if args.execute:
                     batch = now.strftime("%Y%m%dT%H%M%SZ")
                     for index in range(len(devices)):

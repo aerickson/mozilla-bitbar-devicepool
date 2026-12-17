@@ -182,8 +182,8 @@ def test_submit_mode_logs_humanized_grace_and_cooldown(monkeypatch, caplog):
     service.cooldown_until["beta"] = NOW + dt.timedelta(hours=2)
     with caplog.at_level(logging.INFO, logger=ws.__name__):
         service.check(NOW + dt.timedelta(minutes=10))
-    assert "alpha    : skipped: startup grace (50m left)" in caplog.text
-    assert "beta     : skipped: cooldown (1h 50m left)" in caplog.text
+    assert "alpha    : skip: startup grace (50m left)" in caplog.text
+    assert "beta     : skip: cooldown (1h 50m left)" in caplog.text
     service.client.tc_queue.createTask.assert_not_called()
 
 
@@ -196,13 +196,13 @@ def test_scheduler_logs_specific_skip_reasons(monkeypatch, caplog):
     )
     with caplog.at_level(logging.INFO, logger=ws.__name__):
         service.check(NOW + dt.timedelta(hours=4))
-    assert "alpha    : skipped: 3 pending/claimed" in caplog.text
-    assert "beta     : skipped: recent activity" in caplog.text
-    pool_logs = [r.getMessage() for r in caplog.records if ": skipped:" in r.getMessage()]
+    assert "alpha    : skip: 3 pending/claimed" in caplog.text
+    assert "beta     : skip: recent activity" in caplog.text
+    pool_logs = [r.getMessage() for r in caplog.records if ": skip:" in r.getMessage()]
     assert len(pool_logs) == 2
-    assert all("pool=" in line and "pool_due=" in line for line in pool_logs)
-    assert pool_logs[0].index("pool=") == pool_logs[1].index("pool=")
-    assert pool_logs[0].index("worker=") == pool_logs[1].index("worker=")
+    assert all("activity={p=w: unknown}" in line and "pool_due=" in line for line in pool_logs)
+    assert pool_logs[0].index("activity=") == pool_logs[1].index("activity=")
+    assert pool_logs[0].index("pool_due=") == pool_logs[1].index("pool_due=")
 
 
 def test_long_wakeup_decision_is_not_truncated(caplog):
@@ -224,7 +224,7 @@ def test_recovered_batch_does_not_block_other_pools(monkeypatch, caplog):
         service.check(NOW + dt.timedelta(hours=4))
     assert service.client.tc_queue.createTask.call_count == 1
     assert service.batches["alpha"] == {"existing"}
-    assert "beta     : planned: 1 tasks (no activity record)," in caplog.text
+    assert "beta     : plan: 1 tasks (no activity record)," in caplog.text
 
 
 def test_due_log_explains_cutoff_and_aligns_with_recent_pool(monkeypatch, caplog):
@@ -237,8 +237,16 @@ def test_due_log_explains_cutoff_and_aligns_with_recent_pool(monkeypatch, caplog
         service.check(now)
     lines = [record.getMessage() for record in caplog.records if "pool_due=" in record.getMessage()]
     assert "would submit 2 tasks (5h 41m past 18h cutoff)" in lines[0]
-    assert "skipped: recent activity" in lines[1]
-    assert lines[0].index("pool=") == lines[1].index("pool=")
+    assert "skip: recent activity" in lines[1]
+    assert lines[0].index("activity=") == lines[1].index("activity=")
+    assert lines[0].index("pool_due=") == lines[1].index("pool_due=")
+
+
+def test_activity_field_collapses_only_equal_timestamps():
+    same = observation(latest_pool=NOW, latest_worker=NOW)
+    assert ws.format_activity_field(same, NOW) == "{p=w: 0m ago}"
+    different = observation(latest_pool=NOW, latest_worker=NOW - dt.timedelta(seconds=10))
+    assert ws.format_activity_field(different, NOW) == "{p: 0m ago, w: 0m ago}"
 
 
 def test_failed_batch_cools_down_but_allows_another_pool(monkeypatch):

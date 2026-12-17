@@ -53,16 +53,41 @@ def format_remaining(deadline, now):
     return f"{format_duration(minutes)} left"
 
 
+def format_activity_field(observation, now):
+    pool = observation["latest_pool"]
+    worker = observation["latest_worker"]
+    if pool == worker:
+        return f"{{p=w: {format_activity(pool, now)}}}"
+    return f"{{p: {format_activity(pool, now)}, w: {format_activity(worker, now)}}}"
+
+
+def log_pool_decisions(decisions, now):
+    """Align decision and activity fields within this scan without truncation."""
+    if not decisions:
+        return
+    rows = [
+        (name, observation, f"{decision},", f"{format_activity_field(observation, now)},")
+        for name, observation, decision in decisions
+    ]
+    name_width = max(9, *(len(name) for name, _, _, _ in rows))
+    decision_width = max(len(decision) for _, _, decision, _ in rows)
+    activity_width = max(len(activity) for _, _, _, activity in rows)
+    for name, observation, decision, activity in rows:
+        LOGGER.info(
+            "%-*s: %-*s activity=%-*s pool_due=%s, phone_due=%s",
+            name_width,
+            name,
+            decision_width,
+            decision,
+            activity_width,
+            activity,
+            "yes" if observation["pool_due"] else "no",
+            "yes" if observation["phone_due"] else "no",
+        )
+
+
 def log_pool_decision(name, observation, decision, now):
-    LOGGER.info(
-        "%-9s: %-48s pool=%-13s worker=%-13s pool_due=%s, phone_due=%s",
-        name,
-        f"{decision},",
-        f"{format_activity(observation['latest_pool'], now)},",
-        f"{format_activity(observation['latest_worker'], now)},",
-        "yes" if observation["pool_due"] else "no",
-        "yes" if observation["phone_due"] else "no",
-    )
+    log_pool_decisions([(name, observation, decision)], now)
 
 
 class WakeupScheduler:
@@ -164,38 +189,40 @@ class WakeupScheduler:
             del self.batches[name]
 
         candidates = []
+        decisions = []
         for name, worker_type, devices, observation in observations:
             if self.shutdown_event.is_set():
                 return
             if observation["queued_work"]:
-                log_pool_decision(name, observation, f"skipped: {observation['queued_work']} pending/claimed", now)
+                decisions.append((name, observation, f"skip: {observation['queued_work']} pending/claimed"))
                 continue
             if observation["outstanding"]:
-                log_pool_decision(name, observation, "skipped: wake-up tasks pending or claimed", now)
+                decisions.append((name, observation, "skip: wake-up batch pending"))
                 continue
             if observation.get("unknown"):
-                log_pool_decision(name, observation, "skipped: worker activity is unknown", now)
+                decisions.append((name, observation, "skip: worker activity unknown"))
                 continue
             if not observation["due"]:
-                log_pool_decision(name, observation, "skipped: recent activity", now)
+                decisions.append((name, observation, "skip: recent activity"))
                 continue
             if name in blocked_pools or name in self.batches:
-                log_pool_decision(name, observation, "skipped: own batch active or status unknown", now)
+                decisions.append((name, observation, "skip: batch active or status unknown"))
                 continue
             if now < self.cooldown_until.get(name, now):
                 remaining = format_remaining(self.cooldown_until[name], now)
-                log_pool_decision(name, observation, f"skipped: cooldown ({remaining})", now)
+                decisions.append((name, observation, f"skip: cooldown ({remaining})"))
                 continue
             if in_grace and self.mode != "log-only":
                 remaining = format_remaining(self.started_at + STARTUP_GRACE, now)
-                log_pool_decision(name, observation, f"skipped: startup grace ({remaining})", now)
+                decisions.append((name, observation, f"skip: startup grace ({remaining})"))
                 continue
-            action = "would submit" if self.mode == "log-only" else "planned:"
+            action = "would submit" if self.mode == "log-only" else "plan:"
             reason = format_idle_reason(observation["latest_pool"], now, PHONE_IDLE)
             decision = f"{action} {len(devices)} tasks ({reason})"
-            log_pool_decision(name, observation, decision, now)
+            decisions.append((name, observation, decision))
             candidates.append((name, worker_type, devices))
 
+        log_pool_decisions(decisions, now)
         if not candidates:
             return
         first_name, _, first_devices = candidates[0]
@@ -230,7 +257,7 @@ class WakeupScheduler:
                 LOGGER.warning("%s: cannot recheck pool before submission: %s", name, exc)
                 continue
             if current["queued_work"] or current["outstanding"] or not current["due"] or current.get("unknown"):
-                log_pool_decision(name, current, "skipped: pool changed before submission", submission_time)
+                log_pool_decision(name, current, "skip: pool changed before submission", submission_time)
                 continue
             if self.shutdown_event.is_set():
                 return

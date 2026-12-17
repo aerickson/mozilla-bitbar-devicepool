@@ -759,7 +759,7 @@ class TestRunManagerLT(object):
         try:
             client = wakeup_scheduler.wakeup_client_from_environment()
         except ValueError as exc:
-            logging.warning("Wake-up scheduler disabled: %s", exc)
+            logging.warning("%s Scheduler disabled: %s", self.format_logging_header("Wake-up"), exc)
             return
         scheduler = wakeup_scheduler.WakeupScheduler(
             self.config_object.config, self.wakeup_mode, self.shutdown_event, client, started_at

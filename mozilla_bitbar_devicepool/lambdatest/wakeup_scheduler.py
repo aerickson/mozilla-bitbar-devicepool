@@ -11,7 +11,13 @@ from taskcluster.exceptions import TaskclusterFailure
 from mozilla_bitbar_devicepool.lambdatest.wakeup import NAME_PREFIX, PROVISIONER, inspect_pool, make_task
 from mozilla_bitbar_devicepool.taskcluster_client import TaskclusterClient
 
-LOGGER = logging.getLogger(__name__)
+
+class _WakeupLogger(logging.LoggerAdapter):
+    def process(self, msg, kwargs):
+        return f"{self.extra['header']} {msg}", kwargs
+
+
+LOGGER = _WakeupLogger(logging.getLogger(__name__), {"header": f"[ {'Wake-up':<12} ]"})
 STARTUP_GRACE = dt.timedelta(hours=4)
 CHECK_INTERVAL_SECONDS = 30 * 60
 POOL_IDLE = dt.timedelta(days=4)
@@ -53,7 +59,7 @@ class WakeupScheduler:
             yield name, project["TC_WORKER_TYPE"], set(devices)
 
     def run(self):
-        LOGGER.info("Wake-up scheduler %s; startup grace %s", self.mode, STARTUP_GRACE)
+        LOGGER.info("Scheduler %s; startup grace %s", self.mode, STARTUP_GRACE)
         while not self.shutdown_event.is_set():
             self.check(dt.datetime.now(dt.timezone.utc))
             self.shutdown_event.wait(CHECK_INTERVAL_SECONDS)
@@ -68,12 +74,12 @@ class WakeupScheduler:
             try:
                 observation = inspect_pool(self.client, worker_type, now, POOL_IDLE, PHONE_IDLE)
             except (TaskclusterFailure, requests.RequestException, ValueError, KeyError) as exc:
-                LOGGER.warning("Wake-up %s: cannot inspect pool: %s", name, exc)
+                LOGGER.warning("%s: cannot inspect pool: %s", name, exc)
                 errors = True
                 continue
             observations.append((name, worker_type, devices, observation))
             LOGGER.info(
-                "Wake-up %s: pool_due=%s phone_due=%s latest_pool=%s latest_worker=%s",
+                "%s: pool_due=%s phone_due=%s latest_pool=%s latest_worker=%s",
                 name,
                 observation["pool_due"],
                 observation["phone_due"],
@@ -99,11 +105,11 @@ class WakeupScheduler:
                             and task_id in self.uncertain_until
                             and now >= self.uncertain_until[task_id]
                         ):
-                            LOGGER.warning("Wake-up %s: task %s was not found after its deadline", name, task_id)
+                            LOGGER.warning("%s: task %s was not found after its deadline", name, task_id)
                             continue
                         raise
             except (TaskclusterFailure, requests.RequestException, KeyError) as exc:
-                LOGGER.warning("Wake-up %s: cannot check batch status: %s", name, exc)
+                LOGGER.warning("%s: cannot check batch status: %s", name, exc)
                 return
             if any(status.get("state") not in TERMINAL_STATES for status in statuses):
                 active = True
@@ -111,43 +117,41 @@ class WakeupScheduler:
             workers = {
                 run.get("workerId") for status in statuses for run in status.get("runs", []) if run.get("workerId")
             }
-            LOGGER.info("Wake-up %s: batch finished; workers reached: %s", name, ", ".join(sorted(workers)) or "none")
+            LOGGER.info("%s: batch finished; workers reached: %s", name, ", ".join(sorted(workers)) or "none")
             configured = self.config.get("device_groups", {}).get(name) or []
             if isinstance(configured, str):
                 configured = configured.split()
             missing = set(configured) - workers
             if missing:
-                LOGGER.info("Wake-up %s: configured phones not reached: %s", name, ", ".join(sorted(missing)))
+                LOGGER.info("%s: configured phones not reached: %s", name, ", ".join(sorted(missing)))
             if not workers:
                 self.cooldown_until[name] = now + FAILURE_COOLDOWN
-                LOGGER.warning("Wake-up %s: no workers reached; retry after %s", name, self.cooldown_until[name])
+                LOGGER.warning("%s: no workers reached; retry after %s", name, self.cooldown_until[name])
             for task_id in task_ids:
                 self.uncertain_until.pop(task_id, None)
             del self.batches[name]
         if active:
-            LOGGER.info("Wake-up: batch already outstanding; no other pool will be started")
+            LOGGER.info("Batch already outstanding; no other pool will be started")
             return
 
         for name, worker_type, devices, observation in observations:
             if self.shutdown_event.is_set():
                 return
             if observation["queued_work"] or observation["outstanding"] or not observation["due"]:
-                LOGGER.info("Wake-up %s: skipped (recent activity, unknown activity, or queued work)", name)
+                LOGGER.info("%s: skipped (recent activity, unknown activity, or queued work)", name)
                 continue
             if now < self.cooldown_until.get(name, now):
-                LOGGER.info("Wake-up %s: cooling down until %s", name, self.cooldown_until[name])
+                LOGGER.info("%s: cooling down until %s", name, self.cooldown_until[name])
                 continue
             if in_grace:
                 LOGGER.info(
-                    "Wake-up %s: %d tasks due, but startup grace prevents submission until %s",
+                    "%s: %d tasks due, but startup grace prevents submission until %s",
                     name,
                     len(devices),
                     self.started_at + STARTUP_GRACE,
                 )
                 continue
-            LOGGER.info(
-                "Wake-up %s: %s submit %d tasks", name, "would" if self.mode == "log-only" else "will", len(devices)
-            )
+            LOGGER.info("%s: %s submit %d tasks", name, "would" if self.mode == "log-only" else "will", len(devices))
             if self.mode == "log-only":
                 continue
             batch_name = now.strftime("%Y%m%dT%H%M%SZ")
@@ -164,9 +168,9 @@ class WakeupScheduler:
                     self.uncertain_until[task_id] = now + dt.timedelta(hours=TASK_DEADLINE_HOURS, minutes=30)
                     self.client.tc_queue.createTask(task_id, task)
                     self.uncertain_until.pop(task_id, None)
-                    LOGGER.info("Wake-up %s: submitted task %s", name, task_id)
+                    LOGGER.info("%s: submitted task %s", name, task_id)
             except (TaskclusterFailure, requests.RequestException, ValueError, KeyError) as exc:
-                LOGGER.warning("Wake-up %s: submission failed: %s", name, exc)
+                LOGGER.warning("%s: submission failed: %s", name, exc)
                 self.cooldown_until[name] = now + FAILURE_COOLDOWN
             # Start at most one pool per check, even after a partial submission.
             return

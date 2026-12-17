@@ -1,4 +1,5 @@
 import datetime as dt
+import logging
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -55,6 +56,15 @@ def test_log_only_does_not_submit(monkeypatch):
     monkeypatch.setattr(ws, "inspect_pool", Mock(return_value=observation()))
     service.check(NOW + dt.timedelta(hours=4))
     service.client.tc_queue.createTask.assert_not_called()
+
+
+def test_scheduler_messages_use_mld_header(monkeypatch, caplog):
+    service = scheduler("log-only")
+    monkeypatch.setattr(ws, "inspect_pool", Mock(return_value=observation()))
+    with caplog.at_level(logging.INFO, logger=ws.__name__):
+        service.check(NOW + dt.timedelta(hours=4))
+    assert caplog.records
+    assert all(record.getMessage().startswith("[ Wake-up      ] ") for record in caplog.records)
 
 
 def test_recovered_batch_blocks_other_pools(monkeypatch):

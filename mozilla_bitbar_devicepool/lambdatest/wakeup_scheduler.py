@@ -3,6 +3,7 @@
 import datetime as dt
 import logging
 import os
+import time
 
 import requests
 import taskcluster
@@ -18,8 +19,9 @@ class _WakeupLogger(logging.LoggerAdapter):
 
 
 LOGGER = _WakeupLogger(logging.getLogger(__name__), {"header": f"[ {'Wake-up':<12} ]"})
-STARTUP_GRACE = dt.timedelta(hours=4)
+STARTUP_GRACE = dt.timedelta(hours=1)
 CHECK_INTERVAL_SECONDS = 30 * 60
+POOL_START_SPACING_SECONDS = 5 * 60
 POOL_IDLE = dt.timedelta(days=4)
 PHONE_IDLE = dt.timedelta(hours=18)
 FAILURE_COOLDOWN = dt.timedelta(hours=18)
@@ -73,7 +75,7 @@ def log_pool_decision(name, observation, decision, now):
 class WakeupScheduler:
     """One scheduler per mld process; task and cooldown state is in memory."""
 
-    def __init__(self, config, mode, shutdown_event, client, started_at):
+    def __init__(self, config, mode, shutdown_event, client, started_at, *, now_fn=None, monotonic_fn=None):
         self.config = config
         self.mode = mode
         self.shutdown_event = shutdown_event
@@ -82,6 +84,9 @@ class WakeupScheduler:
         self.batches = {}
         self.cooldown_until = {}
         self.uncertain_until = {}
+        self.now_fn = now_fn or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.monotonic_fn = monotonic_fn or time.monotonic
+        self.last_start = None
 
     def pools(self):
         for name, project in self.config.get("projects", {}).items():
@@ -95,13 +100,14 @@ class WakeupScheduler:
     def run(self):
         LOGGER.info("Scheduler %s; startup grace %s", self.mode, STARTUP_GRACE)
         while not self.shutdown_event.is_set():
+            scan_started = self.monotonic_fn()
             self.check(dt.datetime.now(dt.timezone.utc))
-            self.shutdown_event.wait(CHECK_INTERVAL_SECONDS)
+            elapsed = self.monotonic_fn() - scan_started
+            self.shutdown_event.wait(max(0, CHECK_INTERVAL_SECONDS - elapsed))
 
     def check(self, now):
         in_grace = now - self.started_at < STARTUP_GRACE
         observations = []
-        errors = False
         for name, worker_type, devices in self.pools():
             if self.shutdown_event.is_set():
                 return
@@ -109,18 +115,12 @@ class WakeupScheduler:
                 observation = inspect_pool(self.client, worker_type, now, POOL_IDLE, PHONE_IDLE)
             except (TaskclusterFailure, requests.RequestException, ValueError, KeyError) as exc:
                 LOGGER.warning("%s: cannot inspect pool: %s", name, exc)
-                errors = True
                 continue
             observations.append((name, worker_type, devices, observation))
             if observation["outstanding"]:
                 self.batches.setdefault(name, set()).update(observation["outstanding"])
-        # A failed scan could hide an existing wake-up batch. Do not submit another.
-        if errors:
-            for name, _, _, observation in observations:
-                log_pool_decision(name, observation, "skipped: another pool could not be inspected", now)
-            return
 
-        active = False
+        blocked_pools = set()
         for name, task_ids in list(self.batches.items()):
             try:
                 statuses = []
@@ -138,11 +138,10 @@ class WakeupScheduler:
                         raise
             except (TaskclusterFailure, requests.RequestException, KeyError) as exc:
                 LOGGER.warning("%s: cannot check batch status: %s", name, exc)
-                for pool_name, _, _, observation in observations:
-                    log_pool_decision(pool_name, observation, "skipped: batch status could not be checked", now)
-                return
+                blocked_pools.add(name)
+                continue
             if any(status.get("state") not in TERMINAL_STATES for status in statuses):
-                active = True
+                blocked_pools.add(name)
                 continue
             workers = {
                 run.get("workerId") for status in statuses for run in status.get("runs", []) if run.get("workerId")
@@ -153,14 +152,21 @@ class WakeupScheduler:
                 configured = configured.split()
             missing = set(configured) - workers
             if missing:
-                LOGGER.info("%s: configured phones not reached: %s", name, ", ".join(sorted(missing)))
+                LOGGER.warning(
+                    "%s: incomplete wake-up: %d/%d configured workers reached; not reached: %s",
+                    name,
+                    len(set(configured) & workers),
+                    len(set(configured)),
+                    ", ".join(sorted(missing)),
+                )
             if not workers:
                 self.cooldown_until[name] = now + FAILURE_COOLDOWN
                 LOGGER.warning("%s: no workers reached; retry after %s", name, self.cooldown_until[name])
             for task_id in task_ids:
                 self.uncertain_until.pop(task_id, None)
             del self.batches[name]
-        started_batch = False
+
+        candidates = []
         for name, worker_type, devices, observation in observations:
             if self.shutdown_event.is_set():
                 return
@@ -176,39 +182,84 @@ class WakeupScheduler:
             if not observation["due"]:
                 log_pool_decision(name, observation, "skipped: recent activity", now)
                 continue
-            if active or started_batch:
-                log_pool_decision(name, observation, "skipped: another wake-up batch is outstanding", now)
+            if name in blocked_pools or name in self.batches:
+                log_pool_decision(name, observation, "skipped: own batch active or status unknown", now)
                 continue
             if now < self.cooldown_until.get(name, now):
                 log_pool_decision(name, observation, f"skipped: cooling down until {self.cooldown_until[name]}", now)
                 continue
-            if in_grace:
+            if in_grace and self.mode != "log-only":
                 log_pool_decision(
                     name, observation, f"skipped: startup grace until {self.started_at + STARTUP_GRACE}", now
                 )
                 continue
-            log_pool_decision(
-                name, observation, f"{'would' if self.mode == 'log-only' else 'will'} submit {len(devices)} tasks", now
-            )
-            if self.mode == "log-only":
+            decision = f"{'would' if self.mode == 'log-only' else 'planned:'} submit {len(devices)} tasks"
+            if in_grace:
+                decision += " after startup grace"
+            log_pool_decision(name, observation, decision, now)
+            candidates.append((name, worker_type, devices))
+
+        if not candidates:
+            return
+        first_name, _, first_devices = candidates[0]
+        remaining_minutes = (len(candidates) - 1) * POOL_START_SPACING_SECONDS // 60
+        when = f" after startup grace until {self.started_at + STARTUP_GRACE}" if in_grace else " now"
+        LOGGER.info(
+            "%d pools due (%d tasks): %s start %s (%d tasks)%s; later starts at least 5m apart, last about %dm after first",
+            len(candidates),
+            sum(len(devices) for _, _, devices in candidates),
+            "would" if self.mode == "log-only" else "planning to",
+            first_name,
+            len(first_devices),
+            when,
+            remaining_minutes,
+        )
+        if self.mode == "log-only":
+            return
+
+        for name, worker_type, devices in candidates:
+            if self.shutdown_event.is_set():
+                return
+            if self.last_start is not None:
+                remaining = POOL_START_SPACING_SECONDS - (self.monotonic_fn() - self.last_start)
+                if remaining > 0:
+                    LOGGER.info("%s: waiting %.0fs before rechecking pool", name, remaining)
+                    if self.shutdown_event.wait(remaining):
+                        return
+            if self.shutdown_event.is_set():
+                return
+            submission_time = self.now_fn()
+            try:
+                current = inspect_pool(self.client, worker_type, submission_time, POOL_IDLE, PHONE_IDLE)
+            except (TaskclusterFailure, requests.RequestException, ValueError, KeyError) as exc:
+                LOGGER.warning("%s: cannot recheck pool before submission: %s", name, exc)
                 continue
-            batch_name = now.strftime("%Y%m%dT%H%M%SZ")
+            if current["queued_work"] or current["outstanding"] or not current["due"] or current.get("unknown"):
+                log_pool_decision(name, current, "skipped: pool changed before submission", submission_time)
+                continue
+            if self.shutdown_event.is_set():
+                return
+            batch_name = submission_time.strftime("%Y%m%dT%H%M%SZ")
             self.batches[name] = set()
-            started_batch = True
+            self.last_start = self.monotonic_fn()
+            LOGGER.info("%s: starting wake-up batch of %d tasks", name, len(devices))
             try:
                 for index in range(len(devices)):
                     if self.shutdown_event.is_set():
                         break
                     task_id = taskcluster.slugId()
                     task_name = f"{NAME_PREFIX}{name}:{batch_name}:{index + 1}"
-                    task = make_task(f"{PROVISIONER}/{worker_type}", task_name, TASK_OWNER, now, TASK_DEADLINE_HOURS)
+                    task = make_task(
+                        f"{PROVISIONER}/{worker_type}", task_name, TASK_OWNER, submission_time, TASK_DEADLINE_HOURS
+                    )
                     # Track before the request: a timeout may happen after Taskcluster accepted it.
                     self.batches[name].add(task_id)
-                    self.uncertain_until[task_id] = now + dt.timedelta(hours=TASK_DEADLINE_HOURS, minutes=30)
+                    self.uncertain_until[task_id] = submission_time + dt.timedelta(
+                        hours=TASK_DEADLINE_HOURS, minutes=30
+                    )
                     self.client.tc_queue.createTask(task_id, task)
                     self.uncertain_until.pop(task_id, None)
                     LOGGER.info("%s: submitted task %s", name, task_id)
             except (TaskclusterFailure, requests.RequestException, ValueError, KeyError) as exc:
                 LOGGER.warning("%s: submission failed: %s", name, exc)
-                self.cooldown_until[name] = now + FAILURE_COOLDOWN
-            # Continue logging other pools, but do not start another batch.
+                self.cooldown_until[name] = submission_time + FAILURE_COOLDOWN

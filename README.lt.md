@@ -201,12 +201,13 @@ accepts `--tc-token` to select a credentials file explicitly. Both variables are
 required for mld's wake-up scheduler, including log-only mode.
 
 Set `global.wakeup_mode` to `disabled` (the default), `log-only`, or `submit`.
-The scheduler checks every 30 minutes but waits four hours after mld starts
-before submitting any tasks.
-It handles fully idle pools only, starts at most one pool per check, and waits
-for outstanding batches before starting another. An unsuccessful batch is
-cooled down for 18 hours. These timers and batch tracking are in memory and
-reset when mld restarts. Debug mode always uses log-only behavior.
+The scheduler checks every 30 minutes but waits one hour after mld starts before
+submitting any tasks. It handles fully idle pools only and spaces pool batch
+starts at least five minutes apart. It rechecks each pool before starting its
+batch; an outstanding or failed batch in one pool does not block other pools.
+An incomplete batch logs a warning, and a batch that reached no workers is
+cooled down for 18 hours. These timers and batch tracking are in memory and reset
+when mld restarts. Debug mode always uses log-only behavior.
 
 The current wake-up task uses lowest priority, project `none`, scheduler `-`,
 no routes, and no task scopes. The following scopes cover the current queue

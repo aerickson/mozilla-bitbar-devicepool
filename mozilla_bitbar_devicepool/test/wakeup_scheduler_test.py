@@ -1,6 +1,5 @@
 import datetime as dt
 import logging
-import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -18,9 +17,33 @@ CONFIG = {
 }
 
 
+class FakeShutdown:
+    def __init__(self):
+        self.elapsed = 0
+        self.stopped = False
+        self.waits = []
+
+    def is_set(self):
+        return self.stopped
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        self.elapsed += seconds
+        return self.stopped
+
+
 def scheduler(mode="submit"):
     queue = SimpleNamespace(createTask=Mock(), status=Mock())
-    return ws.WakeupScheduler(CONFIG, mode, threading.Event(), SimpleNamespace(tc_queue=queue), NOW)
+    shutdown = FakeShutdown()
+    return ws.WakeupScheduler(
+        CONFIG,
+        mode,
+        shutdown,
+        SimpleNamespace(tc_queue=queue),
+        NOW,
+        now_fn=lambda: NOW + dt.timedelta(hours=1, seconds=shutdown.elapsed),
+        monotonic_fn=lambda: shutdown.elapsed,
+    )
 
 
 def observation(**kwargs):
@@ -36,26 +59,102 @@ def observation(**kwargs):
     }
 
 
-def test_startup_grace_and_one_pool_at_a_time(monkeypatch):
+def test_startup_grace_and_staggered_pools(monkeypatch):
     service = scheduler()
     inspect = Mock(return_value=observation())
     monkeypatch.setattr(ws, "inspect_pool", inspect)
-    service.check(NOW + dt.timedelta(hours=3))
+    service.check(NOW + dt.timedelta(minutes=30))
     assert inspect.call_count == 2
     service.client.tc_queue.createTask.assert_not_called()
-    service.check(NOW + dt.timedelta(hours=4))
-    assert service.client.tc_queue.createTask.call_count == 2
-    assert set(service.batches) == {"alpha"}
+    service.check(NOW + dt.timedelta(hours=1))
+    assert service.client.tc_queue.createTask.call_count == 3
+    assert set(service.batches) == {"alpha", "beta"}
+    assert service.shutdown_event.waits == [300]
     service.client.tc_queue.status.return_value = {"status": {"state": "pending", "runs": []}}
-    service.check(NOW + dt.timedelta(hours=5))
-    assert service.client.tc_queue.createTask.call_count == 2
+    service.check(NOW + dt.timedelta(hours=2))
+    assert service.client.tc_queue.createTask.call_count == 3
 
 
-def test_log_only_does_not_submit(monkeypatch):
+def test_log_only_reports_plan_without_waiting_or_submitting(monkeypatch, caplog):
     service = scheduler("log-only")
     monkeypatch.setattr(ws, "inspect_pool", Mock(return_value=observation()))
-    service.check(NOW + dt.timedelta(hours=4))
+    with caplog.at_level(logging.INFO, logger=ws.__name__):
+        service.check(NOW + dt.timedelta(minutes=10))
     service.client.tc_queue.createTask.assert_not_called()
+    assert not service.shutdown_event.waits
+    assert "2 pools due (3 tasks): would start alpha (2 tasks) after startup grace" in caplog.text
+    assert "later starts at least 5m apart, last about 5m after first" in caplog.text
+
+
+def test_rechecks_pool_after_wait_and_skips_new_work(monkeypatch):
+    service = scheduler()
+    inspect = Mock(side_effect=[observation(), observation(), observation(), observation(queued_work=1)])
+    monkeypatch.setattr(ws, "inspect_pool", inspect)
+    service.check(NOW + dt.timedelta(hours=1))
+    assert service.client.tc_queue.createTask.call_count == 2
+    assert service.shutdown_event.waits == [300]
+    assert set(service.batches) == {"alpha"}
+
+
+def test_shutdown_interrupts_staggered_wait(monkeypatch):
+    service = scheduler()
+    monkeypatch.setattr(ws, "inspect_pool", Mock(return_value=observation()))
+
+    def stop_during_wait(_seconds):
+        service.shutdown_event.stopped = True
+        return True
+
+    service.shutdown_event.wait = stop_during_wait
+    service.check(NOW + dt.timedelta(hours=1))
+    assert service.client.tc_queue.createTask.call_count == 2
+    assert set(service.batches) == {"alpha"}
+
+
+def test_scan_interval_accounts_for_staggered_work():
+    service = scheduler()
+
+    def check(_now):
+        service.shutdown_event.elapsed += 900
+
+    def wait_and_stop(seconds):
+        service.shutdown_event.waits.append(seconds)
+        service.shutdown_event.stopped = True
+        return True
+
+    service.check = check
+    service.shutdown_event.wait = wait_and_stop
+    service.run()
+    assert service.shutdown_event.waits == [900]
+
+
+def test_submission_failure_does_not_hold_up_another_pool(monkeypatch):
+    service = scheduler()
+    monkeypatch.setattr(ws, "inspect_pool", Mock(return_value=observation()))
+    service.client.tc_queue.createTask.side_effect = [requests.ConnectionError("offline"), None]
+    service.check(NOW + dt.timedelta(hours=1))
+    assert service.client.tc_queue.createTask.call_count == 2
+    assert service.shutdown_event.waits == [300]
+    assert set(service.batches) == {"alpha", "beta"}
+
+
+def test_batch_status_failure_does_not_block_other_pool(monkeypatch):
+    service = scheduler()
+    service.batches["alpha"] = {"existing"}
+    service.client.tc_queue.status.side_effect = requests.ConnectionError("offline")
+    monkeypatch.setattr(ws, "inspect_pool", Mock(return_value=observation()))
+    service.check(NOW + dt.timedelta(hours=1))
+    assert service.client.tc_queue.createTask.call_count == 1
+    assert set(service.batches) == {"alpha", "beta"}
+
+
+def test_incomplete_batch_emits_coverage_warning(monkeypatch, caplog):
+    service = scheduler("log-only")
+    service.batches["alpha"] = {"done"}
+    service.client.tc_queue.status.return_value = {"status": {"state": "completed", "runs": [{"workerId": "a"}]}}
+    monkeypatch.setattr(ws, "inspect_pool", Mock(return_value=observation(due=False)))
+    with caplog.at_level(logging.WARNING, logger=ws.__name__):
+        service.check(NOW + dt.timedelta(hours=1))
+    assert "alpha: incomplete wake-up: 1/2 configured workers reached; not reached: b" in caplog.text
 
 
 def test_scheduler_messages_use_mld_header(monkeypatch, caplog):
@@ -100,15 +199,19 @@ def test_long_wakeup_decision_is_not_truncated(caplog):
     assert decision in caplog.text
 
 
-def test_recovered_batch_blocks_other_pools(monkeypatch, caplog):
+def test_recovered_batch_does_not_block_other_pools(monkeypatch, caplog):
     service = scheduler()
-    monkeypatch.setattr(ws, "inspect_pool", Mock(side_effect=[observation(outstanding=["existing"]), observation()]))
+    monkeypatch.setattr(
+        ws,
+        "inspect_pool",
+        Mock(side_effect=[observation(outstanding=["existing"]), observation(), observation()]),
+    )
     service.client.tc_queue.status.return_value = {"status": {"state": "running", "runs": []}}
     with caplog.at_level(logging.INFO, logger=ws.__name__):
         service.check(NOW + dt.timedelta(hours=4))
-    service.client.tc_queue.createTask.assert_not_called()
-    assert service.batches == {"alpha": {"existing"}}
-    assert "beta     : skipped: another wake-up batch is outstanding," in caplog.text
+    assert service.client.tc_queue.createTask.call_count == 1
+    assert service.batches["alpha"] == {"existing"}
+    assert "beta     : planned: submit 1 tasks," in caplog.text
 
 
 def test_failed_batch_cools_down_but_allows_another_pool(monkeypatch):
@@ -123,13 +226,15 @@ def test_failed_batch_cools_down_but_allows_another_pool(monkeypatch):
     assert set(service.batches) == {"beta"}
 
 
-def test_any_scan_failure_blocks_all_submissions(monkeypatch, caplog):
+def test_scan_failure_does_not_block_other_pools(monkeypatch, caplog):
     service = scheduler()
-    monkeypatch.setattr(ws, "inspect_pool", Mock(side_effect=[requests.ConnectionError("offline"), observation()]))
+    monkeypatch.setattr(
+        ws, "inspect_pool", Mock(side_effect=[requests.ConnectionError("offline"), observation(), observation()])
+    )
     with caplog.at_level(logging.INFO, logger=ws.__name__):
         service.check(NOW + dt.timedelta(hours=4))
-    service.client.tc_queue.createTask.assert_not_called()
-    assert "beta     : skipped: another pool could not be inspected," in caplog.text
+    assert service.client.tc_queue.createTask.call_count == 1
+    assert "alpha: cannot inspect pool" in caplog.text
 
 
 def test_missing_credentials_do_not_fall_back(monkeypatch):
@@ -154,6 +259,7 @@ def test_unknown_submission_blocks_until_deadline_then_cools_down(monkeypatch):
     monkeypatch.setattr(ws, "inspect_pool", Mock(return_value=observation()))
     service.client.tc_queue.createTask.side_effect = requests.ConnectionError("uncertain submission")
     start = NOW + dt.timedelta(hours=4)
+    service.now_fn = lambda: start
     service.check(start)
     assert len(service.batches["alpha"]) == 1
     service.client.tc_queue.status.side_effect = TaskclusterRestFailure("not found", None, status_code=404)

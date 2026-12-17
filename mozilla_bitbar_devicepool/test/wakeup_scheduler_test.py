@@ -67,6 +67,26 @@ def test_scheduler_messages_use_mld_header(monkeypatch, caplog):
     assert all(record.getMessage().startswith("[ Wake-up      ] ") for record in caplog.records)
 
 
+def test_activity_ages_and_reference_times():
+    assert ws.format_activity(None, NOW) == "unknown"
+    assert ws.format_activity(NOW - dt.timedelta(hours=10, minutes=5), NOW) == "10h 5m ago (2026-12-15 13:55 UTC)"
+    assert ws.format_activity(NOW - dt.timedelta(days=2, minutes=3), NOW) == "2d 3m ago (2026-12-13 23:57 UTC)"
+    assert ws.format_activity(NOW + dt.timedelta(minutes=2), NOW) == "in 2m (2026-12-16 00:02 UTC)"
+
+
+def test_scheduler_logs_specific_skip_reasons(monkeypatch, caplog):
+    service = scheduler("log-only")
+    monkeypatch.setattr(
+        ws,
+        "inspect_pool",
+        Mock(side_effect=[observation(queued_work=3), observation(due=False, unknown=True)]),
+    )
+    with caplog.at_level(logging.INFO, logger=ws.__name__):
+        service.check(NOW + dt.timedelta(hours=4))
+    assert "alpha: skipped: 3 tasks pending or claimed" in caplog.text
+    assert "beta: skipped: worker activity is unknown" in caplog.text
+
+
 def test_recovered_batch_blocks_other_pools(monkeypatch):
     service = scheduler()
     monkeypatch.setattr(ws, "inspect_pool", Mock(side_effect=[observation(outstanding=["existing"]), observation()]))

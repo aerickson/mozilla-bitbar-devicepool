@@ -36,6 +36,26 @@ def wakeup_client_from_environment():
     return TaskclusterClient(credentials={"clientId": client_id, "accessToken": token})
 
 
+def format_activity(timestamp, now):
+    """Describe an activity age while retaining its UTC reference time."""
+    if timestamp is None:
+        return "unknown"
+    seconds = (now - timestamp).total_seconds()
+    minutes = int(abs(seconds) // 60)
+    days, minutes = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(minutes, 60)
+    parts = []
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}h")
+    if minutes or not parts:
+        parts.append(f"{minutes}m")
+    age = " ".join(parts)
+    relative = f"in {age}" if seconds < 0 else f"{age} ago"
+    return f"{relative} ({timestamp.astimezone(dt.timezone.utc):%Y-%m-%d %H:%M UTC})"
+
+
 class WakeupScheduler:
     """One scheduler per mld process; task and cooldown state is in memory."""
 
@@ -79,12 +99,12 @@ class WakeupScheduler:
                 continue
             observations.append((name, worker_type, devices, observation))
             LOGGER.info(
-                "%s: pool_due=%s phone_due=%s latest_pool=%s latest_worker=%s",
+                "%s: pool=%s, worker=%s; pool_due=%s, phone_due=%s",
                 name,
-                observation["pool_due"],
-                observation["phone_due"],
-                observation["latest_pool"],
-                observation["latest_worker"],
+                format_activity(observation["latest_pool"], now),
+                format_activity(observation["latest_worker"], now),
+                "yes" if observation["pool_due"] else "no",
+                "yes" if observation["phone_due"] else "no",
             )
             if observation["outstanding"]:
                 self.batches.setdefault(name, set()).update(observation["outstanding"])
@@ -137,8 +157,17 @@ class WakeupScheduler:
         for name, worker_type, devices, observation in observations:
             if self.shutdown_event.is_set():
                 return
-            if observation["queued_work"] or observation["outstanding"] or not observation["due"]:
-                LOGGER.info("%s: skipped (recent activity, unknown activity, or queued work)", name)
+            if observation["queued_work"]:
+                LOGGER.info("%s: skipped: %d tasks pending or claimed", name, observation["queued_work"])
+                continue
+            if observation["outstanding"]:
+                LOGGER.info("%s: skipped: wake-up tasks pending or claimed", name)
+                continue
+            if observation.get("unknown"):
+                LOGGER.info("%s: skipped: worker activity is unknown", name)
+                continue
+            if not observation["due"]:
+                LOGGER.info("%s: skipped: recent activity", name)
                 continue
             if now < self.cooldown_until.get(name, now):
                 LOGGER.info("%s: cooling down until %s", name, self.cooldown_until[name])

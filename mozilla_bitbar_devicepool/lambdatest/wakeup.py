@@ -347,7 +347,8 @@ def make_task(queue_id, name, owner, now, deadline_hours):
             "name": name,
             "description": (
                 "Android devicepool submits this short task to bring an idle worker online and keep its pool "
-                "and worker records visible in Taskcluster. It sleeps for 60 seconds and runs no tests. "
+                "and worker records visible in Taskcluster. It sleeps for 60 seconds and runs no tests.\n\n"
+                "Maintained by Release Operations. Questions? Contact us in Slack #relops.\n\n"
                 "[About this feature](https://github.com/mozilla-platform-ops/mozilla-bitbar-devicepool/blob/master/README.lt.md#idle-pool-wake-up-experimental)."
             ),
             "owner": owner,
